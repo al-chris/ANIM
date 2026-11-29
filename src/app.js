@@ -7,6 +7,7 @@ import {
   setRevealProgress
 } from './animator/pen-sketch.js';
 import { createInkReveal, isInkStyle, recordInkWebM } from './animator/ink-reveals.js';
+import { createFourierReveal, isFourierStyle } from './animator/fourier-reveal.js';
 
 const MAX_DIMENSION = 750;
 const UPSCALE = 2;
@@ -1994,11 +1995,22 @@ function prepareReveal() {
   return root;
 }
 
-/** Mounts the plain artwork with a canvas on top for the ink styles, sized to the on-screen viewport. */
-function prepareInkReveal() {
+/** Canvas-rendered styles (ink reveals and Fourier epicycles) share one playback and recording path. */
+function isCanvasStyle(style) {
+  return isInkStyle(style) || isFourierStyle(style);
+}
+
+async function createCanvasReveal(style) {
+  if (!isFourierStyle(style)) return createInkReveal(state.svg, style);
+  setStageLoading('Computing Fourier epicycles…', { progress: null });
+  await nextPaint();
+  return createFourierReveal(state.svg, style);
+}
+
+/** Mounts the plain artwork with a canvas on top for a canvas style, sized to the on-screen viewport. */
+function prepareInkReveal(reveal) {
   state.drawingMode = false;
   updateDrawingButtonLabel();
-  const reveal = createInkReveal(state.svg, elements.animationStyle.value);
   mountSvg(parseSvg(state.svg));
   const canvas = document.createElement('canvas');
   canvas.className = 'ink-reveal-canvas';
@@ -2030,8 +2042,10 @@ async function playReveal() {
   await new Promise((resolve) => requestAnimationFrame(resolve));
 
   try {
-    if (isInkStyle(elements.animationStyle.value)) {
-      const { reveal, context } = prepareInkReveal();
+    if (isCanvasStyle(elements.animationStyle.value)) {
+      const reveal = await createCanvasReveal(elements.animationStyle.value);
+      clearStageLoading();
+      const { context } = prepareInkReveal(reveal);
       const duration = Number(elements.animationDuration.value);
       reveal.render(context, 0, duration);
       const startedAt = performance.now();
@@ -2071,6 +2085,7 @@ async function playReveal() {
     setArtworkMessage(error instanceof Error ? error.message : String(error), true);
   } finally {
     state.busy = false;
+    clearStageLoading();
     updateButtons();
   }
 }
@@ -2097,12 +2112,14 @@ async function recordAnimation() {
   await nextPaint();
 
   try {
-    if (isInkStyle(elements.animationStyle.value)) {
-      const { reveal, context } = prepareInkReveal();
+    if (isCanvasStyle(elements.animationStyle.value)) {
+      const style = elements.animationStyle.value;
+      const reveal = await createCanvasReveal(style);
+      const { context } = prepareInkReveal(reveal);
       const duration = Number(elements.animationDuration.value);
       reveal.render(context, duration, duration);
       const blob = await recordInkWebM(
-        createInkReveal(state.svg, elements.animationStyle.value),
+        await createCanvasReveal(style),
         duration,
         Number(elements.animationHold.value),
         (progress) => reportRecording(label, progress)

@@ -34,7 +34,14 @@ Open [http://localhost:3000](http://localhost:3000). OpenCV.js and VTracer WebAs
      These live in `src/animator/ink-reveals.js`; each has a natural length that is stretched to the chosen duration.
    - Origami designs: the packet plus 天鹅 swan, 鹤 crane, 猫 cat, 蝶 butterfly, 信封 envelope and 星 star, each folded from the
      artwork and unfolded in 3D. Designs are plain fold lists in the `DESIGNS` table of the origami engine in `ink-reveals.js`.
-   - Set the animation duration from 2 to 30 seconds and choose how long the completed sketch remains visible in the WebM (0 to 30 seconds).
+   - Fourier reveals (ported from the FOURIER project, `src/animator/fourier-reveal.js`): the artwork, including your
+     brush strokes, is redrawn as one continuous line traced by a chain of up to 600 spinning circles (an FFT of the
+     stroke tour). In the flat versions the pen uncovers the SVG line art as it passes, drawing upside down or spinning,
+     and rotates upright on the reveal; the 3D versions build an ink-thread sculpture that only lines up into the artwork
+     from one viewpoint, which the camera reaches as the line closes before the SVG fades in. Like the other reveals they
+     draw on white paper and end on the untouched artwork. A follow-cam, fading trail and vignette keep the picture
+     hidden until the last 20% of the duration.
+   - Set the animation duration from 2 to 120 seconds and choose how long the completed sketch remains visible in the WebM (0 to 30 seconds).
    - Recording is frame-exact: every frame is fully rendered for its exact time and encoded with WebCodecs
      (`src/animator/webm-writer.js`), so the WebM always has the full length and every frame, however slow rendering is.
      Browsers without WebCodecs fall back to real-time capture.
