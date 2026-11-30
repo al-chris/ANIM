@@ -195,6 +195,15 @@
             <input id="background" type="checkbox">
             <span>Add a white background to the SVG</span>
           </label>
+          <label class="check-control" for="live-preview">
+            <input id="live-preview" type="checkbox" checked>
+            <span>Live line preview while adjusting</span>
+          </label>
+          <label class="check-control" for="auto-generate">
+            <input id="auto-generate" type="checkbox">
+            <span>Regenerate the SVG automatically</span>
+          </label>
+          <small class="detail-help" id="auto-generate-help">Runs a moment after you stop adjusting. Paused while you have drawn strokes, so they are never lost.</small>
         </section>
 
         <section class="actions">
@@ -249,6 +258,10 @@
           <article class="preview-card source-preview-card">
               <div class="card-heading">
                 <h3>Original</h3>
+                <div class="view-toggle" id="source-view-toggle" role="group" aria-label="Original card view" hidden>
+                  <button type="button" class="chip is-active" id="view-photo" aria-pressed="true">Photo</button>
+                  <button type="button" class="chip" id="view-lines" aria-pressed="false" title="Line art from the current settings (before tracing)">Lines</button>
+                </div>
                 <button
                   class="button button-secondary icon-button source-rail-toggle"
                   id="source-rail-toggle"
@@ -265,6 +278,7 @@
             <div class="preview-image" id="source-preview-stage">
               <div class="empty-state" id="source-empty">Your image will appear here</div>
               <img id="source-preview" alt="Selected source image" hidden>
+              <canvas id="line-preview" class="line-preview" hidden aria-label="Line art preview from the current settings"></canvas>
               <canvas id="roi-canvas" hidden aria-label="Draw, move, and resize custom detail regions on the image"></canvas>
               <canvas id="boundary-canvas" hidden aria-label="Draw the subject boundary on the image"></canvas>
             </div>
@@ -303,8 +317,10 @@
                 <span class="spinner" aria-hidden="true"></span>
                 <span id="stage-loading-text">Working…</span>
                 <span class="stage-progress" id="stage-progress" hidden><span id="stage-progress-bar"></span></span>
+                <button type="button" class="stage-cancel" id="stage-cancel" hidden>Cancel</button>
               </div>
-              <div class="rail-toast" id="rail-toast" role="status" hidden>
+              <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+            <div class="rail-toast" id="rail-toast" role="status" hidden>
                 <span>Original hidden to give you more room.</span>
                 <button type="button" id="rail-toast-undo">Undo</button>
               </div>
@@ -373,12 +389,12 @@
             <label class="color-control" for="brush-color">Ink
               <input id="brush-color" type="color" value="#141414">
             </label>
-            <span class="tooltip-anchor" data-tooltip="Undo the most recent stroke" data-tooltip-position="end" data-tooltip-side="below">
+            <span class="tooltip-anchor" id="undo-anchor" data-tooltip="Nothing to undo" data-tooltip-position="end" data-tooltip-side="below">
               <button
                 class="button button-secondary icon-button"
                 id="undo-drawing"
                 type="button"
-                aria-label="Undo stroke"
+                aria-label="Undo stroke (Ctrl+Z)"
                 disabled
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -386,42 +402,67 @@
                 </svg>
               </button>
             </span>
+            <span class="tooltip-anchor" id="redo-anchor" data-tooltip="Nothing to redo" data-tooltip-position="end" data-tooltip-side="below">
+              <button
+                class="button button-secondary icon-button"
+                id="redo-drawing"
+                type="button"
+                aria-label="Redo stroke (Ctrl+Shift+Z)"
+                disabled
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M4 11h12.17l-5.59-5.59L12 4l8 8-8 8-1.41-1.41L16.17 13H4v-2z"></path>
+                </svg>
+              </button>
+            </span>
           </div>
           <div class="action-row animation-row">
-            <label class="compact-control style-control" for="animation-style">
-              <span>Animation style</span>
-              <select id="animation-style">
-                <option value="pen-sketch">Pen sketch (overlap)</option>
-                <option value="sequential">Sequential stroke (no overlap)</option>
-                <option value="printer">Printer scan</option>
-                <option value="diagonal">Diagonal sweep</option>
-                <optgroup label="Ink modes">
-                  <option value="ink-guofeng">国风 · Guofeng ink flow</option>
-                  <option value="ink-wash">水墨 · Ink wash bloom</option>
-                  <option value="ink-calligraphy">书法 · Calligraphy write-in</option>
-                  <option value="ink-sumie">墨絵 · Sumi-e</option>
+            <div class="style-picker" role="group" aria-label="Animation style">
+              <label class="compact-control style-control" for="animation-family">
+                <span>Animation</span>
+                <select id="animation-family"></select>
+              </label>
+              <label class="compact-control style-control" for="animation-variant" id="animation-variant-control">
+                <span id="animation-variant-label">Variant</span>
+                <select id="animation-variant"></select>
+              </label>
+              <p class="style-blurb" id="style-blurb"></p>
+              <select id="animation-style" hidden aria-hidden="true" tabindex="-1">
+                <optgroup label="Sketch" data-variant-label="Style">
+                  <option value="pen-sketch" data-blurb="Strokes draw in along their centerlines, overlapping like a quick pen sketch.">Pen sketch (overlap)</option>
+                  <option value="sequential" data-blurb="Each stroke finishes before the next begins, with a brief pause between.">Sequential stroke (no overlap)</option>
+                  <option value="printer" data-blurb="Prints the artwork in horizontal rows, left to right.">Printer scan</option>
+                  <option value="diagonal" data-blurb="Reveals from the top-left corner toward the bottom-right.">Diagonal sweep</option>
                 </optgroup>
-                <optgroup label="Vector reveals">
-                  <option value="ink-origami">折纸 · Origami fold-out (packet)</option>
-                  <option value="ink-origami-swan">天鹅 · Origami swan</option>
-                  <option value="ink-origami-crane">鹤 · Origami crane</option>
-                  <option value="ink-origami-cat">猫 · Origami cat</option>
-                  <option value="ink-origami-butterfly">蝶 · Origami butterfly</option>
-                  <option value="ink-origami-envelope">信封 · Origami envelope</option>
-                  <option value="ink-origami-star">星 · Origami star</option>
-                  <option value="ink-magnetic">磁吸 · Magnetic node snap</option>
-                  <option value="ink-louver">百叶 · Venetian louver wipe</option>
-                  <option value="ink-vines">藤蔓 · Botanical vine weave</option>
-                  <option value="ink-kaleidoscope">万花 · Kaleidoscope</option>
+                <optgroup label="Ink" data-variant-label="Brush">
+                  <option value="ink-guofeng" data-blurb="Boustrophedon write-in with a flowing wobble and ghost trails.">国风 · Guofeng ink flow</option>
+                  <option value="ink-wash" data-blurb="Strokes condense out of a dispersed ink wash.">水墨 · Ink wash bloom</option>
+                  <option value="ink-calligraphy" data-blurb="Dry-brush strokes written in, no wobble.">书法 · Calligraphy write-in</option>
+                  <option value="ink-sumie" data-blurb="Key strokes in heavy ink with a halo; detail lightened, soft vignette.">墨絵 · Sumi-e</option>
                 </optgroup>
-                <optgroup label="Fourier reveals">
-                  <option value="fourier-2d">Fourier epicycles (upside down)</option>
-                  <option value="fourier-2d-spin">Fourier epicycles (spinning)</option>
-                  <option value="fourier-3d-orbit">Fourier 3D thread · orbit</option>
-                  <option value="fourier-3d-wander">Fourier 3D thread · wander</option>
+                <optgroup label="Origami" data-variant-label="Design">
+                  <option value="ink-origami" data-blurb="A red packet unfolds crease by crease in 3D to reveal the artwork.">折纸 · Packet</option>
+                  <option value="ink-origami-swan" data-blurb="A folded swan opens out into the artwork.">天鹅 · Swan</option>
+                  <option value="ink-origami-crane" data-blurb="A paper crane unfolds into the artwork.">鹤 · Crane</option>
+                  <option value="ink-origami-cat" data-blurb="A folded cat opens out into the artwork.">猫 · Cat</option>
+                  <option value="ink-origami-butterfly" data-blurb="A paper butterfly unfolds into the artwork.">蝶 · Butterfly</option>
+                  <option value="ink-origami-envelope" data-blurb="An envelope opens flap by flap.">信封 · Envelope</option>
+                  <option value="ink-origami-star" data-blurb="A folded star opens out into the artwork.">星 · Star</option>
+                </optgroup>
+                <optgroup label="Vector reveals" data-variant-label="Effect">
+                  <option value="ink-magnetic" data-blurb="Scattered nodes snap magnetically into place.">磁吸 · Magnetic node snap</option>
+                  <option value="ink-louver" data-blurb="Venetian-blind slats turn to reveal the artwork.">百叶 · Venetian louver wipe</option>
+                  <option value="ink-vines" data-blurb="Botanical vines weave across and leave the artwork behind.">藤蔓 · Botanical vine weave</option>
+                  <option value="ink-kaleidoscope" data-blurb="Mirrored kaleidoscope fragments resolve into the artwork.">万花 · Kaleidoscope</option>
+                </optgroup>
+                <optgroup label="Fourier" data-variant-label="Variant">
+                  <option value="fourier-2d" data-blurb="One continuous line drawn by spinning circles, upside down, then turned upright.">Epicycles · upside down</option>
+                  <option value="fourier-2d-spin" data-blurb="One continuous line drawn by spinning circles while the drawing spins.">Epicycles · spinning</option>
+                  <option value="fourier-3d-orbit" data-blurb="A 3D thread that only lines up into the artwork as the camera spirals into place.">3D thread · orbit</option>
+                  <option value="fourier-3d-wander" data-blurb="A 3D thread seen from a drifting camera that settles on the one true view.">3D thread · wander</option>
                 </optgroup>
               </select>
-            </label>
+            </div>
             <button
               class="button button-secondary icon-button"
               id="play-animation"
@@ -434,13 +475,23 @@
                 <path d="M8 5.5a1 1 0 0 1 1.53-.85l9 6.5a1 1 0 0 1 0 1.7l-9 6.5A1 1 0 0 1 8 18.5z"></path>
               </svg>
             </button>
-            <label class="compact-control duration-control" for="animation-duration">
-              <span>Duration <output id="animation-duration-value">5 s</output></span>
-              <input id="animation-duration" type="range" min="2" max="120" step="1" value="5">
-            </label>
+            <div class="compact-control duration-control duration-picker" role="group" aria-labelledby="animation-duration-label">
+              <span><span id="animation-duration-label">Duration</span> <output id="animation-duration-value">5 s</output></span>
+              <div class="duration-inputs">
+                <input id="animation-duration" type="range" min="2" max="120" step="1" value="5" aria-label="Animation duration (seconds)">
+                <input id="animation-duration-number" class="duration-number" type="number" min="2" max="120" step="1" value="5" inputmode="numeric" aria-label="Animation duration in seconds">
+              </div>
+              <div class="duration-presets" role="group" aria-label="Duration presets">
+                <button type="button" class="chip" data-duration="5">5 s</button>
+                <button type="button" class="chip" data-duration="10">10 s</button>
+                <button type="button" class="chip" data-duration="30">30 s</button>
+                <button type="button" class="chip" data-duration="60">60 s</button>
+                <button type="button" class="chip" id="duration-auto" aria-pressed="false" title="Use the selected style's natural length">Auto</button>
+              </div>
+            </div>
             <label class="compact-control duration-control" for="animation-hold">
-              <span>Completed sketch hold <output id="animation-hold-value">2 s</output></span>
-              <input id="animation-hold" type="range" min="0" max="30" step="1" value="2">
+              <span>End hold <output id="animation-hold-value">2 s</output></span>
+              <input id="animation-hold" type="range" min="0" max="30" step="1" value="2" title="How long the finished artwork stays on screen, in the preview and the WebM">
             </label>
             <button
               class="button button-primary record-button icon-button"
@@ -449,7 +500,7 @@
               id="record-webm"
               type="button"
               aria-label="Record WebM"
-              data-tooltip="Record the animation as a WebM video"
+              data-tooltip="Record the animation as a WebM video (R)"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <circle cx="12" cy="12" r="6.5"></circle>
@@ -457,9 +508,56 @@
             </button>
             <a class="button button-secondary webm-download" id="download-webm" hidden download="lineart-animation.webm">Download WebM</a>
           </div>
-          <p class="workspace-note" id="artwork-message" role="status">Drawn strokes are vectorized when you lift the pen.</p>
+          <div class="playback-bar" id="playback-bar" role="group" aria-label="Animation playback" hidden>
+            <button
+              class="button button-secondary icon-button"
+              id="playback-stop"
+              type="button"
+              aria-label="Stop and show the artwork"
+              data-tooltip="Stop and show the artwork"
+              data-tooltip-side="below"
+              data-tooltip-position="start"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <rect x="7" y="7" width="10" height="10" rx="1.5"></rect>
+              </svg>
+            </button>
+            <input id="playback-scrubber" class="playback-scrubber" type="range" min="0" max="7" step="0.01" value="0" aria-label="Animation time">
+            <output class="playback-time" id="playback-time" aria-live="off">0:00.0 / 0:07.0</output>
+            <label class="check-control playback-loop" for="playback-loop">
+              <input id="playback-loop" type="checkbox">
+              <span>Loop</span>
+            </label>
+          </div>
+          <fieldset class="style-settings" id="fourier-settings" hidden>
+            <legend>Fourier settings</legend>
+            <label class="compact-control" for="fourier-circles">
+              <span>Circles <output id="fourier-circles-value">600</output></span>
+              <input id="fourier-circles" type="range" min="50" max="1500" step="50" value="600">
+            </label>
+            <label class="compact-control" for="fourier-depth" id="fourier-depth-control">
+              <span>3D depth <output id="fourier-depth-value">0.55</output></span>
+              <input id="fourier-depth" type="range" min="0" max="1" step="0.05" value="0.55">
+            </label>
+            <div class="style-settings-toggles">
+              <label class="check-control" for="fourier-follow">
+                <input id="fourier-follow" type="checkbox" checked>
+                <span>Follow the pen</span>
+              </label>
+              <label class="check-control" for="fourier-trail">
+                <input id="fourier-trail" type="checkbox" checked>
+                <span>Fading trail</span>
+              </label>
+              <label class="check-control" for="fourier-vignette">
+                <input id="fourier-vignette" type="checkbox" checked>
+                <span>Vignette</span>
+              </label>
+              <button type="button" class="chip" id="fourier-reset">Reset</button>
+            </div>
+          </fieldset>
         </div>
-        <p class="workspace-note" id="workspace-note">Adjust the controls, then generate a clean, scalable SVG.</p>
+        <p class="workspace-note" id="artwork-message" role="status">Adjust the controls, then generate a clean, scalable SVG.</p>
       </section>
     </main>
 

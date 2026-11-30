@@ -12,7 +12,7 @@
  * so the tuned constants carry over to any artwork size and aspect ratio.
  */
 
-import { canEncodeFrames, encodeFramesToWebM } from './webm-writer.js';
+import { canEncodeFrames, encodeFramesToWebM, throwIfAborted } from './webm-writer.js';
 
 const STYLES = {
   'ink-guofeng': { mode: 0, rv: 0, span: 8.4, trail: 0.16 },
@@ -34,6 +34,11 @@ const STYLES = {
 
 export function isInkStyle(style) {
   return Object.prototype.hasOwnProperty.call(STYLES, style);
+}
+
+/** The style's natural "design" length in seconds (what the reveal was tuned at). */
+export function inkNaturalDuration(style) {
+  return STYLES[style]?.span ?? null;
 }
 
 const PAPER = '#ffffff';
@@ -1990,7 +1995,7 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function recordInkWebM(reveal, duration, holdDuration, onProgress = () => {}, maxSide = 1600) {
+export async function recordInkWebM(reveal, duration, holdDuration, onProgress = () => {}, { maxSide = 1600, signal } = {}) {
   if (canEncodeFrames()) {
     // Frame-exact path: frame i is drawn for time i/fps, completely, before it is encoded.
     const fps = 30;
@@ -2007,14 +2012,15 @@ export async function recordInkWebM(reveal, duration, holdDuration, onProgress =
       fps,
       frameCount,
       drawFrame: (i, time) => reveal.render(context, time, duration),
-      onProgress
+      onProgress,
+      signal
     });
   }
-  return recordInkRealtime(reveal, duration, holdDuration, onProgress, maxSide);
+  return recordInkRealtime(reveal, duration, holdDuration, onProgress, maxSide, signal);
 }
 
 /** Fallback for browsers without WebCodecs: real-time capture through MediaRecorder. */
-async function recordInkRealtime(reveal, duration, holdDuration, onProgress, maxSide) {
+async function recordInkRealtime(reveal, duration, holdDuration, onProgress, maxSide, signal) {
   if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
     throw new Error('This browser does not support WebM recording.');
   }
@@ -2054,6 +2060,7 @@ async function recordInkRealtime(reveal, duration, holdDuration, onProgress, max
     await wait(50);
     const startedAt = performance.now();
     while (true) {
+      throwIfAborted(signal);
       const elapsed = (performance.now() - startedAt) / 1000;
       reveal.render(context, Math.min(elapsed, total), duration);
       pushFrame();

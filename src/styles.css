@@ -1406,3 +1406,287 @@ h2 {
     flex-basis: 205px;
   }
 }
+
+/* ---- Duration picker ---------------------------------------------------- */
+.duration-picker {
+  flex: 1 1 230px;
+  min-width: 210px;
+}
+
+.duration-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.duration-inputs input[type='range'] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.compact-control .duration-number {
+  width: 54px;
+  height: 26px;
+  flex: 0 0 54px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  background: var(--surface-raised);
+  color: #e1e2e8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.duration-number:focus-visible {
+  border-color: #687e44;
+}
+
+.duration-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: #c4c6cf;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.chip:hover:not(:disabled) {
+  background: var(--surface-raised);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.chip.is-active,
+.chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: rgba(194, 243, 107, 0.12);
+  color: var(--accent);
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- Playback bar ------------------------------------------------------- */
+.playback-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.playback-bar[hidden] {
+  display: none;
+}
+
+.playback-bar .icon-button {
+  margin-top: 0;
+}
+
+.playback-scrubber {
+  flex: 1 1 auto;
+  min-width: 80px;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.playback-time {
+  flex: 0 0 auto;
+  min-width: 96px;
+  color: #c4c6cf;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.playback-loop {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+/* ---- Cancel on the progress chip ---------------------------------------- */
+.stage-cancel {
+  min-height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: #e1e2e8;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.stage-cancel:hover {
+  border-color: #ff9a9e;
+  color: #ff9a9e;
+}
+
+.stage-cancel[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .playback-bar {
+    flex-wrap: wrap;
+  }
+
+  .playback-scrubber {
+    flex-basis: 100%;
+    order: -1;
+  }
+}
+
+/* ---- Style picker: family + variant --------------------------------------- */
+.style-picker {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 10px;
+}
+
+.style-picker .style-control {
+  flex: 0 1 190px;
+}
+
+.style-picker .style-control[hidden] {
+  display: none;
+}
+
+.style-blurb {
+  flex: 1 1 220px;
+  min-height: 28px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+}
+
+/* ---- Per-style settings ---------------------------------------------------- */
+.style-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.style-settings[hidden] {
+  display: none;
+}
+
+.style-settings legend {
+  padding: 0 4px;
+  color: #c4c6cf;
+  font-size: 10px;
+}
+
+.style-settings .compact-control[hidden] {
+  display: none;
+}
+
+.style-settings-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+/* ---- Original card: Photo / Lines toggle and line preview ------------------- */
+.view-toggle {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.view-toggle[hidden] {
+  display: none;
+}
+
+.card-heading .view-toggle + .icon-button {
+  margin-left: 8px;
+}
+
+.line-preview {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #fff;
+  pointer-events: none;
+}
+
+.line-preview[hidden] {
+  display: none;
+}
+
+.preview-image.is-updating .line-preview {
+  opacity: 0.6;
+  transition: opacity 120ms ease;
+}
+
+/* ---- Toast for one-off events ----------------------------------------------- */
+.toast {
+  position: absolute;
+  z-index: 7;
+  right: 12px;
+  bottom: 12px;
+  max-width: min(320px, calc(100% - 24px));
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: #e1e2e8;
+  font-size: 11px;
+  animation: toast-in 160ms ease-out;
+}
+
+.toast[hidden] {
+  display: none;
+}
+
+.toast.is-error {
+  border-color: #6b3a3d;
+  color: #ff9a9e;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+.workspace-note.is-error {
+  color: #ff9a9e;
+}
+
+.check-control input:disabled + span {
+  opacity: 0.5;
+}

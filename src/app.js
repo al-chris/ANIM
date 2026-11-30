@@ -6,8 +6,15 @@ import {
   recordWebM,
   setRevealProgress
 } from './animator/pen-sketch.js';
-import { createInkReveal, isInkStyle, recordInkWebM } from './animator/ink-reveals.js';
-import { createFourierReveal, isFourierStyle } from './animator/fourier-reveal.js';
+import { createInkReveal, inkNaturalDuration, isInkStyle, recordInkWebM } from './animator/ink-reveals.js';
+import {
+  createFourierReveal,
+  FOURIER_DEFAULTS,
+  FOURIER_NATURAL_DURATION,
+  isFourierStyle,
+  setFourierOptions
+} from './animator/fourier-reveal.js';
+import { HistoryManager } from './core/history.js';
 
 const MAX_DIMENSION = 750;
 const UPSCALE = 2;
@@ -90,7 +97,6 @@ const elements = {
   referenceUpload: document.getElementById('reference-upload'),
   useSourceReference: document.getElementById('use-source-reference'),
   referenceHelp: document.getElementById('reference-help'),
-  workspaceNote: document.getElementById('workspace-note'),
   artworkMessage: document.getElementById('artwork-message'),
   toggleDrawing: document.getElementById('toggle-drawing'),
   brushStyle: document.getElementById('brush-style'),
@@ -98,10 +104,44 @@ const elements = {
   brushSizeValue: document.getElementById('brush-size-value'),
   brushColor: document.getElementById('brush-color'),
   undoDrawing: document.getElementById('undo-drawing'),
+  redoDrawing: document.getElementById('redo-drawing'),
+  undoAnchor: document.getElementById('undo-anchor'),
+  redoAnchor: document.getElementById('redo-anchor'),
+  animationFamily: document.getElementById('animation-family'),
+  animationVariant: document.getElementById('animation-variant'),
+  animationVariantControl: document.getElementById('animation-variant-control'),
+  animationVariantLabel: document.getElementById('animation-variant-label'),
+  styleBlurb: document.getElementById('style-blurb'),
+  fourierSettings: document.getElementById('fourier-settings'),
+  fourierCircles: document.getElementById('fourier-circles'),
+  fourierCirclesValue: document.getElementById('fourier-circles-value'),
+  fourierDepth: document.getElementById('fourier-depth'),
+  fourierDepthValue: document.getElementById('fourier-depth-value'),
+  fourierDepthControl: document.getElementById('fourier-depth-control'),
+  fourierFollow: document.getElementById('fourier-follow'),
+  fourierTrail: document.getElementById('fourier-trail'),
+  fourierVignette: document.getElementById('fourier-vignette'),
+  fourierReset: document.getElementById('fourier-reset'),
+  toast: document.getElementById('toast'),
+  sourceViewToggle: document.getElementById('source-view-toggle'),
+  viewPhoto: document.getElementById('view-photo'),
+  viewLines: document.getElementById('view-lines'),
+  linePreview: document.getElementById('line-preview'),
+  livePreview: document.getElementById('live-preview'),
+  autoGenerate: document.getElementById('auto-generate'),
   playAnimation: document.getElementById('play-animation'),
   animationStyle: document.getElementById('animation-style'),
   animationDuration: document.getElementById('animation-duration'),
   animationDurationValue: document.getElementById('animation-duration-value'),
+  animationDurationNumber: document.getElementById('animation-duration-number'),
+  durationPresets: Array.from(document.querySelectorAll('.duration-presets [data-duration]')),
+  durationAuto: document.getElementById('duration-auto'),
+  playbackBar: document.getElementById('playback-bar'),
+  playbackStop: document.getElementById('playback-stop'),
+  playbackScrubber: document.getElementById('playback-scrubber'),
+  playbackTime: document.getElementById('playback-time'),
+  playbackLoop: document.getElementById('playback-loop'),
+  stageCancel: document.getElementById('stage-cancel'),
   animationHold: document.getElementById('animation-hold'),
   animationHoldValue: document.getElementById('animation-hold-value'),
   recordWebM: document.getElementById('record-webm'),
@@ -137,7 +177,24 @@ const state = {
   currentStroke: null,
   drawingMode: false,
   busy: false,
+  recordAbort: null,
+  strokeCounter: 0,
+  sourceView: 'photo',
   animationFrameId: null
+};
+
+// Undo/redo for drawn strokes
+const history = new HistoryManager(60);
+
+// Animation preview state (see "Animation playback" below)
+const player = {
+  session: null,
+  preparing: null,
+  time: 0,
+  playing: false,
+  startTime: 0,
+  startedAt: 0,
+  resumeAfterScrub: false
 };
 
 function setMessage(text, isError = false) {
@@ -276,13 +333,29 @@ function setGenerating(generating) {
   elements.traceLabel.textContent = generating ? 'Generating…' : 'Generate SVG';
 }
 
+let toastTimer = null;
+
+/** Brief notice for one-off events (stroke added, recording ready); the status line keeps the current state. */
+function showToast(text, isError = false) {
+  elements.toast.textContent = text;
+  elements.toast.classList.toggle('is-error', isError);
+  elements.toast.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    elements.toast.hidden = true;
+  }, isError ? 5000 : 3200);
+}
+
 function setArtworkMessage(text, isError = false) {
   elements.artworkMessage.textContent = text;
   elements.artworkMessage.classList.toggle('is-error', isError);
 }
 
 function animationLabel() {
-  return elements.animationStyle.options[elements.animationStyle.selectedIndex].textContent;
+  const option = elements.animationStyle.options[elements.animationStyle.selectedIndex];
+  const group = option.parentElement;
+  // Variants like "折纸 · Packet" need their family to read well on their own
+  return group.label === 'Sketch' ? option.textContent : `${group.label} · ${option.textContent}`;
 }
 
 function updateButtons() {
@@ -290,14 +363,38 @@ function updateButtons() {
   elements.traceButton.disabled = !state.image || !state.cv || state.busy;
   elements.enhanceFaces.disabled = !state.image || state.busy;
   elements.enableRoi.disabled = !state.image || state.busy;
-  elements.emphasizeRois.disabled = !state.image || state.busy;
+  // Emphasis needs regions to emphasize: faces or custom regions must be switched on
+  const hasRegionSource = elements.enhanceFaces.checked || elements.enableRoi.checked;
+  elements.emphasizeRois.disabled = !state.image || state.busy || !hasRegionSource;
+  elements.emphasizeRois.closest('label').title = hasRegionSource
+    ? ''
+    : 'Turn on face details or custom regions first';
   elements.clearRois.disabled = state.manualRegions.length === 0 || state.busy;
   elements.clearBoundary.disabled = state.boundaryPoints.length === 0 || state.busy;
   elements.downloadButton.disabled = !hasArtwork || state.busy;
   elements.toggleDrawing.disabled = !hasArtwork || state.busy;
-  elements.undoDrawing.disabled = state.additions.length === 0 || state.busy;
+  elements.undoDrawing.disabled = !history.canUndo() || state.busy;
+  elements.redoDrawing.disabled = !history.canRedo() || state.busy;
+  elements.undoAnchor.dataset.tooltip = history.canUndo() ? 'Undo stroke (Ctrl+Z)' : 'Nothing to undo';
+  elements.redoAnchor.dataset.tooltip = history.canRedo() ? 'Redo stroke (Ctrl+Shift+Z)' : 'Nothing to redo';
+  elements.brushStyle.disabled = state.busy;
+  elements.brushSize.disabled = state.busy;
+  elements.brushColor.disabled = state.busy;
+  elements.autoGenerate.disabled = state.busy;
+  for (const control of elements.fourierSettings.querySelectorAll('input, button')) control.disabled = state.busy;
+  elements.sourceViewToggle.hidden = !state.image || !state.cv;
   elements.playAnimation.disabled = !hasArtwork || state.busy;
   elements.recordWebM.disabled = !hasArtwork || state.busy;
+  // Timeline controls: shown with the artwork, locked while preparing or recording
+  elements.playbackBar.hidden = !hasArtwork;
+  elements.playbackScrubber.disabled = !hasArtwork || state.busy;
+  elements.animationFamily.disabled = state.busy;
+  elements.animationVariant.disabled = state.busy;
+  elements.animationDuration.disabled = state.busy;
+  elements.animationDurationNumber.disabled = state.busy;
+  elements.animationHold.disabled = state.busy;
+  for (const chip of [...elements.durationPresets, elements.durationAuto]) chip.disabled = state.busy;
+  updatePlaybackUi();
 }
 
 function updateDrawingButtonLabel() {
@@ -739,6 +836,8 @@ function syncBoundaryText() {
     ? points.filter((_, index) => index % Math.max(1, Math.ceil(points.length / 80)) === 0)
       .map((point) => `${Math.round(point.x)},${Math.round(point.y)}`).join(' ')
     : '';
+  // A boundary edit changes the traced result: refresh the Lines view if it is showing
+  settingsAdjusted({ preview: state.sourceView === 'lines' });
 }
 
 function drawBoundaryPath(context, geometry, points) {
@@ -862,6 +961,7 @@ function clearBoundary() {
   elements.polygon.value = '';
   refreshBoundaryCanvas();
   updateButtons();
+  if (state.sourceView === 'lines') settingsAdjusted();
 }
 
 function startRoiSelection(event) {
@@ -1188,6 +1288,9 @@ function applyRoiEmphasis(equalized, focusMap) {
   }
 }
 
+// Expensive intermediate results of renderMask for the current photo (see its stages).
+const maskMemo = { image: null, regionKey: '', base: null, blurs: null };
+
 function renderMask(
   cv,
   image,
@@ -1202,80 +1305,111 @@ function renderMask(
   let clahe = null;
   try {
     const dimensions = fitDimensions(image.naturalWidth, image.naturalHeight);
-    const sourceCanvas = document.createElement('canvas');
-    sourceCanvas.width = dimensions.width;
-    sourceCanvas.height = dimensions.height;
-    const sourceContext = sourceCanvas.getContext('2d', { willReadFrequently: true });
-    sourceContext.drawImage(image, 0, 0, dimensions.width, dimensions.height);
 
-    const source = cv.imread(sourceCanvas);
-    ownedMats.push(source);
-    const upscaled = createMat(cv, ownedMats);
-    cv.resize(
-      source,
-      upscaled,
-      new cv.Size(dimensions.width * UPSCALE, dimensions.height * UPSCALE),
-      0,
-      0,
-      cv.INTER_CUBIC
-    );
+    // Stage 1 (photo + detail regions): resize, equalize, boost, emphasis map, bilateral denoise.
+    // Stage 2 (+ line scale): the two Gaussian blurs. Both are memoized, so threshold and speck
+    // changes, the most common adjustments, only redo the cheap steps below.
+    const regionKey = JSON.stringify([enhancementRegions, emphasizeRegions]);
+    if (maskMemo.image !== image || maskMemo.regionKey !== regionKey) {
+      maskMemo.image = image;
+      maskMemo.regionKey = regionKey;
+      maskMemo.blurs = null;
+      maskMemo.base = null;
+    }
+    if (!maskMemo.base) {
+      const sourceCanvas = document.createElement('canvas');
+      sourceCanvas.width = dimensions.width;
+      sourceCanvas.height = dimensions.height;
+      const sourceContext = sourceCanvas.getContext('2d', { willReadFrequently: true });
+      sourceContext.drawImage(image, 0, 0, dimensions.width, dimensions.height);
 
-    const gray = createMat(cv, ownedMats);
-    cv.cvtColor(upscaled, gray, cv.COLOR_RGBA2GRAY);
-    clahe = cv.createCLAHE
-      ? cv.createCLAHE(3, new cv.Size(8, 8))
-      : new cv.CLAHE(3, new cv.Size(8, 8));
-    const equalized = createMat(cv, ownedMats);
-    clahe.apply(gray, equalized);
-    applyLocalDetailBoost(
-      cv,
-      gray,
-      equalized,
-      enhancementRegions,
-      image.naturalWidth,
-      image.naturalHeight,
-      ownedMats
-    );
-    const roiFocusMap = emphasizeRegions
-      ? createRoiFocusMap(
-        equalized.cols,
-        equalized.rows,
+      const source = cv.imread(sourceCanvas);
+      ownedMats.push(source);
+      const upscaled = createMat(cv, ownedMats);
+      cv.resize(
+        source,
+        upscaled,
+        new cv.Size(dimensions.width * UPSCALE, dimensions.height * UPSCALE),
+        0,
+        0,
+        cv.INTER_CUBIC
+      );
+
+      const gray = createMat(cv, ownedMats);
+      cv.cvtColor(upscaled, gray, cv.COLOR_RGBA2GRAY);
+      clahe = cv.createCLAHE
+        ? cv.createCLAHE(3, new cv.Size(8, 8))
+        : new cv.CLAHE(3, new cv.Size(8, 8));
+      const equalized = createMat(cv, ownedMats);
+      clahe.apply(gray, equalized);
+      applyLocalDetailBoost(
+        cv,
+        gray,
+        equalized,
+        enhancementRegions,
         image.naturalWidth,
         image.naturalHeight,
-        enhancementRegions
-      )
-      : null;
-    applyRoiEmphasis(equalized, roiFocusMap);
+        ownedMats
+      );
+      const roiFocusMap = emphasizeRegions
+        ? createRoiFocusMap(
+          equalized.cols,
+          equalized.rows,
+          image.naturalWidth,
+          image.naturalHeight,
+          enhancementRegions
+        )
+        : null;
+      applyRoiEmphasis(equalized, roiFocusMap);
 
-    const denoised = createMat(cv, ownedMats);
-    cv.bilateralFilter(equalized, denoised, 9, 40, 9, cv.BORDER_DEFAULT);
-    const normalized = createMat(cv, ownedMats);
-    denoised.convertTo(normalized, cv.CV_32F, 1 / 255);
+      const denoised = createMat(cv, ownedMats);
+      cv.bilateralFilter(equalized, denoised, 9, 40, 9, cv.BORDER_DEFAULT);
+      const normalized = createMat(cv, ownedMats);
+      denoised.convertTo(normalized, cv.CV_32F, 1 / 255);
+      maskMemo.base = {
+        rows: normalized.rows,
+        cols: normalized.cols,
+        normalized: Float32Array.from(normalized.data32F),
+        roiFocusMap
+      };
+    }
+    const { rows, cols, roiFocusMap } = maskMemo.base;
 
-    const blurScale = sigma * UPSCALE / 2;
-    const firstBlur = createMat(cv, ownedMats);
-    const secondBlur = createMat(cv, ownedMats);
-    cv.GaussianBlur(
-      normalized,
-      firstBlur,
-      new cv.Size(0, 0),
-      blurScale,
-      blurScale,
-      cv.BORDER_DEFAULT
-    );
-    cv.GaussianBlur(
-      normalized,
-      secondBlur,
-      new cv.Size(0, 0),
-      blurScale * 1.6,
-      blurScale * 1.6,
-      cv.BORDER_DEFAULT
-    );
+    if (!maskMemo.blurs || maskMemo.blurs.sigma !== sigma) {
+      const normalized = createMat(cv, ownedMats, rows, cols, cv.CV_32F);
+      normalized.data32F.set(maskMemo.base.normalized);
+      const blurScale = sigma * UPSCALE / 2;
+      const firstBlur = createMat(cv, ownedMats);
+      const secondBlur = createMat(cv, ownedMats);
+      cv.GaussianBlur(
+        normalized,
+        firstBlur,
+        new cv.Size(0, 0),
+        blurScale,
+        blurScale,
+        cv.BORDER_DEFAULT
+      );
+      cv.GaussianBlur(
+        normalized,
+        secondBlur,
+        new cv.Size(0, 0),
+        blurScale * 1.6,
+        blurScale * 1.6,
+        cv.BORDER_DEFAULT
+      );
+      maskMemo.blurs = {
+        sigma,
+        first: Float32Array.from(firstBlur.data32F),
+        second: Float32Array.from(secondBlur.data32F)
+      };
+    }
 
-    const pixelCount = firstBlur.rows * firstBlur.cols;
+    const pixelCount = rows * cols;
     const inkData = new Uint8Array(pixelCount);
+    const firstData = maskMemo.blurs.first;
+    const secondData = maskMemo.blurs.second;
     for (let i = 0; i < pixelCount; i++) {
-      const difference = (1 + DEFAULT_P) * firstBlur.data32F[i] - DEFAULT_P * secondBlur.data32F[i];
+      const difference = (1 + DEFAULT_P) * firstData[i] - DEFAULT_P * secondData[i];
       const scaled = difference * 100;
       const focus = roiFocusMap ? roiFocusMap[i] : 0;
       // A lower threshold outside the ROIs suppresses weaker edges; a slightly
@@ -1349,13 +1483,14 @@ function renderMask(
       cv.CV_32S
     );
     const minimumComponentArea = minArea * UPSCALE * UPSCALE / 4;
-    const cleaned = new Uint8Array(pixelCount);
-    for (let i = 0; i < pixelCount; i++) {
-      const label = labels.data32S[i];
-      if (label > 0 && stats.intAt(label, cv.CC_STAT_AREA) >= minimumComponentArea) {
-        cleaned[i] = 255;
-      }
+    // Decide once per component (reading stats per pixel crosses into WASM ~1.7M times)
+    const keep = new Uint8Array(stats.rows);
+    for (let label = 1; label < stats.rows; label++) {
+      keep[label] = stats.intAt(label, cv.CC_STAT_AREA) >= minimumComponentArea ? 255 : 0;
     }
+    const labelData = labels.data32S;
+    const cleaned = new Uint8Array(pixelCount);
+    for (let i = 0; i < pixelCount; i++) cleaned[i] = keep[labelData[i]];
 
     return {
       data: cleaned,
@@ -1473,7 +1608,8 @@ function clearResult() {
   elements.resultEmpty.hidden = false;
   elements.dimensions.textContent = '';
   updateDrawingButtonLabel();
-  elements.workspaceNote.hidden = false;
+  history.clear();
+  setArtworkMessage('Adjust the controls, then generate a clean, scalable SVG.');
   updateButtons();
 }
 
@@ -1580,7 +1716,6 @@ async function generateSvg() {
     mountSvg(parseSvg(state.svg));
     elements.artworkActions.hidden = false;
     setReferenceControlsVisible(true);
-    elements.workspaceNote.hidden = true;
     elements.dimensions.textContent = `${mask.sourceWidth} × ${mask.sourceHeight}`;
     setMessage('SVG ready. Draw over it or choose an animation style to preview.');
     setArtworkMessage('Drawn strokes are vectorized when you lift the pen.');
@@ -1621,6 +1756,7 @@ function loadImage(file) {
     elements.dimensions.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
     elements.roiStatus.textContent = 'Draw rectangles on the source image. Move them by dragging inside, or resize them with their handles.';
     resizeRoiCanvas();
+    setSourceView('photo');
     setMessage('Image loaded. Adjust the settings and generate your SVG.');
     updateButtons();
   };
@@ -1827,11 +1963,12 @@ async function vectorizeStroke(stroke) {
     }
     const paths = [...parsed.querySelectorAll('path')];
     if (paths.length === 0) {
-      setArtworkMessage('That stroke was too small to vectorize. Try a longer stroke.', true);
+      showToast('That stroke was too small to vectorize. Try a longer stroke.', true);
       return;
     }
 
-    const additionId = `added-stroke-${state.additions.length + 1}`;
+    state.strokeCounter += 1;
+    const additionId = `added-stroke-${state.strokeCounter}`;
     const group = document.createElementNS(SVG_NS, 'g');
     group.id = additionId;
     group.setAttribute('transform', `translate(${crop.x} ${crop.y})`);
@@ -1846,22 +1983,29 @@ async function vectorizeStroke(stroke) {
     }
     state.vectorSvg.appendChild(group);
 
-    state.additions.push({
+    const addition = {
       id: additionId,
+      markup: new XMLSerializer().serializeToString(group),
       centerline: {
         d: smoothPath(stroke.points),
         width: maximumBrushWidth(stroke) * 1.3
       }
-    });
+    };
+    state.additions.push(addition);
     state.svg = new XMLSerializer().serializeToString(state.vectorSvg);
+    history.push({
+      description: 'stroke',
+      undo: () => removeAddition(addition.id),
+      redo: () => restoreAddition(addition)
+    });
     elements.drawingCanvas.getContext('2d').clearRect(
       0,
       0,
       elements.drawingCanvas.width,
       elements.drawingCanvas.height
     );
-    elements.undoDrawing.disabled = false;
-    setArtworkMessage('Stroke vectorized and added to the artwork.');
+    setArtworkMessage('Use the pen or mouse on the artwork. Every completed stroke becomes a vector.');
+    showToast('Stroke added to the artwork.');
   } catch (error) {
     setArtworkMessage(error instanceof Error ? error.message : String(error), true);
   } finally {
@@ -1935,16 +2079,48 @@ function setDrawingMode(enabled) {
   );
 }
 
-function undoLastStroke() {
-  if (!state.svg || state.additions.length === 0 || state.busy) return;
-  if (state.drawingMode) setDrawingMode(false);
-  else mountSvg(parseSvg(state.svg));
-  const addition = state.additions.pop();
-  const group = state.vectorSvg.querySelector(`#${addition.id}`);
-  if (group) group.remove();
+/** Re-mounts the plain artwork (ending any preview) so stroke groups can be added or removed. */
+function remountArtworkForEdit() {
+  stopAnimation();
+  player.session = null;
+  mountSvg(parseSvg(state.svg));
+}
+
+function commitArtworkEdit() {
   state.svg = new XMLSerializer().serializeToString(state.vectorSvg);
-  elements.undoDrawing.disabled = state.additions.length === 0;
-  setArtworkMessage('Removed the last vectorized stroke.');
+  updateButtons();
+  scheduleSaveSettings();
+}
+
+function removeAddition(id) {
+  remountArtworkForEdit();
+  state.vectorSvg.querySelector(`#${id}`)?.remove();
+  state.additions = state.additions.filter((addition) => addition.id !== id);
+  commitArtworkEdit();
+}
+
+function restoreAddition(addition) {
+  remountArtworkForEdit();
+  const parsed = new DOMParser().parseFromString(
+    `<svg xmlns="${SVG_NS}">${addition.markup}</svg>`,
+    'image/svg+xml'
+  );
+  const group = parsed.documentElement.firstElementChild;
+  if (group) state.vectorSvg.appendChild(document.importNode(group, true));
+  state.additions.push(addition);
+  commitArtworkEdit();
+}
+
+function undoLastStroke() {
+  if (!state.svg || state.busy || !history.canUndo()) return;
+  history.undo();
+  showToast('Stroke removed. Redo with Ctrl+Shift+Z.');
+}
+
+function redoLastStroke() {
+  if (!state.svg || state.busy || !history.canRedo()) return;
+  history.redo();
+  showToast('Stroke restored.');
 }
 
 function getBaseCenterlines() {
@@ -2002,9 +2178,13 @@ function isCanvasStyle(style) {
 
 async function createCanvasReveal(style) {
   if (!isFourierStyle(style)) return createInkReveal(state.svg, style);
-  setStageLoading('Computing Fourier epicycles…', { progress: null });
+  setStageLoading('Fourier: preparing…', { progress: 0 });
   await nextPaint();
-  return createFourierReveal(state.svg, style);
+  return createFourierReveal(state.svg, style, {
+    onProgress: (label, fraction) => {
+      if (!state.recordAbort) setStageLoading(`Fourier: ${label}`, { progress: fraction });
+    }
+  });
 }
 
 /** Mounts the plain artwork with a canvas on top for a canvas style, sized to the on-screen viewport. */
@@ -2025,64 +2205,77 @@ function prepareInkReveal(reveal) {
   return { reveal, context: canvas.getContext('2d') };
 }
 
-function stopAnimation() {
-  if (state.animationFrameId !== null) {
-    cancelAnimationFrame(state.animationFrameId);
-    state.animationFrameId = null;
+// ---- Animation playback ----------------------------------------------------
+// One "session" is the prepared reveal for the current artwork + style (an SVG reveal or a canvas
+// reveal mounted over the artwork). The timeline is duration + hold; every style can draw any time
+// on request, so the scrubber seeks directly. Ink styles with spring physics settle approximately
+// when seeking, since their motion is integrated from frame to frame.
+const PLAY_ICON = 'M8 5.5a1 1 0 0 1 1.53-.85l9 6.5a1 1 0 0 1 0 1.7l-9 6.5A1 1 0 0 1 8 18.5z';
+const PAUSE_ICON = 'M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z';
+
+function animationDuration() {
+  return Number(elements.animationDuration.value);
+}
+
+function holdDuration() {
+  return Number(elements.animationHold.value);
+}
+
+function timelineLength() {
+  return animationDuration() + holdDuration();
+}
+
+function formatClock(seconds) {
+  const s = Math.max(0, seconds);
+  const minutes = Math.floor(s / 60);
+  return `${minutes}:${(s - minutes * 60).toFixed(1).padStart(4, '0')}`;
+}
+
+function sessionValid(session = player.session) {
+  return Boolean(session && session.svg === state.svg &&
+    session.style === elements.animationStyle.value && session.node.isConnected);
+}
+
+/** Prepares (or reuses) the reveal for the current artwork and style and mounts it. */
+async function ensureSession() {
+  if (sessionValid()) return player.session;
+  if (player.preparing) return player.preparing;
+  const style = elements.animationStyle.value;
+  player.preparing = (async () => {
+    let session;
+    if (isCanvasStyle(style)) {
+      const reveal = await createCanvasReveal(style);
+      const { context } = prepareInkReveal(reveal);
+      session = { kind: 'canvas', style, svg: state.svg, reveal, context, node: context.canvas };
+    } else {
+      const root = prepareReveal();
+      session = { kind: 'svg', style, svg: state.svg, reveal: state.reveal, node: root };
+    }
+    player.session = session;
+    player.time = 0;
+    return session;
+  })();
+  try {
+    return await player.preparing;
+  } finally {
+    player.preparing = null;
   }
 }
 
-async function playReveal() {
-  if (!state.svg || state.busy) return;
-  const label = animationLabel();
-  stopAnimation();
+/** ensureSession() for user actions: blocks other actions and reports errors. Returns success. */
+async function prepareSessionInteractive() {
+  if (sessionValid()) return true;
+  if (state.busy) return false;
   state.busy = true;
   updateButtons();
   setArtworkMessage('Preparing the selected animation…');
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-
   try {
-    if (isCanvasStyle(elements.animationStyle.value)) {
-      const reveal = await createCanvasReveal(elements.animationStyle.value);
-      clearStageLoading();
-      const { context } = prepareInkReveal(reveal);
-      const duration = Number(elements.animationDuration.value);
-      reveal.render(context, 0, duration);
-      const startedAt = performance.now();
-      const frame = (timestamp) => {
-        const time = Math.min(duration, (timestamp - startedAt) / 1000);
-        reveal.render(context, time, duration);
-        if (time < duration) {
-          state.animationFrameId = requestAnimationFrame(frame);
-        } else {
-          state.animationFrameId = null;
-          setArtworkMessage(`${label} animation complete.`);
-        }
-      };
-      state.busy = false;
-      updateButtons();
-      state.animationFrameId = requestAnimationFrame(frame);
-      return;
-    }
-    prepareReveal();
-    const duration = Number(elements.animationDuration.value);
-    setRevealProgress(state.reveal, 0, duration);
-    const startedAt = performance.now();
-    const frame = (timestamp) => {
-      const time = Math.min(duration, (timestamp - startedAt) / 1000);
-      setRevealProgress(state.reveal, time, duration);
-      if (time < duration) {
-        state.animationFrameId = requestAnimationFrame(frame);
-      } else {
-        state.animationFrameId = null;
-        setArtworkMessage(`${label} animation complete.`);
-      }
-    };
-    state.busy = false;
-    updateButtons();
-    state.animationFrameId = requestAnimationFrame(frame);
+    await nextPaint();
+    await ensureSession();
+    return true;
   } catch (error) {
     setArtworkMessage(error instanceof Error ? error.message : String(error), true);
+    return false;
   } finally {
     state.busy = false;
     clearStageLoading();
@@ -2090,16 +2283,386 @@ async function playReveal() {
   }
 }
 
-function reportRecording(label, progress) {
-  setArtworkMessage(`Recording ${label.toLowerCase()}… ${Math.round(progress * 100)}%`);
-  setStageLoading(`Recording ${label.toLowerCase()}…`, { progress });
+function renderAt(time) {
+  const session = player.session;
+  if (!sessionValid(session)) return;
+  const duration = animationDuration();
+  player.time = Math.max(0, Math.min(timelineLength(), time));
+  if (session.kind === 'canvas') {
+    session.reveal.render(session.context, player.time, duration);
+  } else {
+    setRevealProgress(session.reveal, Math.min(player.time, duration), duration);
+  }
+  updatePlaybackUi();
+}
+
+function updatePlaybackUi() {
+  const total = timelineLength();
+  const active = sessionValid();
+  const time = active ? Math.min(player.time, total) : 0;
+  elements.playbackScrubber.max = String(total);
+  elements.playbackScrubber.value = String(time);
+  elements.playbackTime.value = `${formatClock(time)} / ${formatClock(total)}`;
+  const label = player.playing ? 'Pause animation' : 'Play animation preview';
+  elements.playAnimation.setAttribute('aria-label', label);
+  elements.playAnimation.dataset.tooltip = player.playing ? 'Pause (Space)' : 'Play animation preview (Space)';
+  const path = elements.playAnimation.querySelector('path');
+  if (path) path.setAttribute('d', player.playing ? PAUSE_ICON : PLAY_ICON);
+  elements.playbackStop.disabled = !active || state.busy;
+}
+
+function stopAnimation() {
+  if (state.animationFrameId !== null) {
+    cancelAnimationFrame(state.animationFrameId);
+    state.animationFrameId = null;
+  }
+  player.playing = false;
+  updatePlaybackUi();
+}
+
+function playbackTick(now) {
+  if (!player.playing) return;
+  const total = timelineLength();
+  let time = player.startTime + Math.max(0, now - player.startedAt) / 1000;
+  if (time >= total) {
+    if (elements.playbackLoop.checked && total > 0) {
+      time %= total;
+      player.startTime = time;
+      player.startedAt = now;
+    } else {
+      player.playing = false;
+      state.animationFrameId = null;
+      renderAt(total);
+      setArtworkMessage(`${animationLabel()} animation complete.`);
+      return;
+    }
+  }
+  renderAt(time);
+  state.animationFrameId = requestAnimationFrame(playbackTick);
+}
+
+function startPlayback() {
+  if (player.time >= timelineLength() - 1e-3) player.time = 0;
+  player.playing = true;
+  player.startTime = player.time;
+  player.startedAt = performance.now();
+  renderAt(player.time);
+  setArtworkMessage(`Playing ${animationLabel().toLowerCase()}…`);
+  state.animationFrameId = requestAnimationFrame(playbackTick);
+}
+
+function pauseAnimation() {
+  if (!player.playing) return;
+  stopAnimation();
+  setArtworkMessage(`Paused at ${formatClock(player.time)}.`);
+}
+
+/** Play/pause toggle (the play button and the Space key). */
+async function playReveal() {
+  if (!state.svg) return;
+  if (player.playing) {
+    pauseAnimation();
+    return;
+  }
+  if (state.busy) return;
+  if (!(await prepareSessionInteractive())) return;
+  startPlayback();
+}
+
+/** Stops playback and puts the plain artwork back. */
+function stopPlayback() {
+  stopAnimation();
+  player.session = null;
+  player.time = 0;
+  if (state.svg && !state.busy) {
+    mountSvg(parseSvg(state.svg));
+    setArtworkMessage('Showing the artwork.');
+  }
+  updatePlaybackUi();
+}
+
+// ---- Duration controls -----------------------------------------------------
+const DURATION_MIN = 2;
+const DURATION_MAX = 120;
+const SVG_STYLE_DURATIONS = { 'pen-sketch': 8, sequential: 12, printer: 6, diagonal: 4 };
+
+function naturalDuration(style) {
+  const seconds = isFourierStyle(style)
+    ? FOURIER_NATURAL_DURATION
+    : inkNaturalDuration(style) ?? SVG_STYLE_DURATIONS[style] ?? 6;
+  return Math.round(seconds);
+}
+
+function durationAuto() {
+  return elements.durationAuto.getAttribute('aria-pressed') === 'true';
+}
+
+function setDuration(seconds, { auto = false } = {}) {
+  const value = Math.round(Math.min(DURATION_MAX, Math.max(DURATION_MIN, Number(seconds) || DURATION_MIN)));
+  elements.animationDuration.value = String(value);
+  elements.animationDurationNumber.value = String(value);
+  elements.animationDurationValue.value = `${value} s${auto ? ' · auto' : ''}`;
+  elements.durationAuto.setAttribute('aria-pressed', String(auto));
+  for (const chip of elements.durationPresets) {
+    chip.classList.toggle('is-active', !auto && Number(chip.dataset.duration) === value);
+  }
+  timelineChanged();
+  scheduleSaveSettings();
+}
+
+/** Keeps a paused preview and the scrubber in step with duration/hold changes. */
+function timelineChanged() {
+  if (sessionValid() && !player.playing) renderAt(Math.min(player.time, timelineLength()));
+  else updatePlaybackUi();
+}
+
+// ---- Style picker: family + variant -----------------------------------------
+// The hidden #animation-style select (grouped by family) stays the single source of truth.
+const lastVariantByFamily = new Map();
+
+function styleGroups() {
+  return [...elements.animationStyle.querySelectorAll('optgroup')];
+}
+
+function buildStylePicker() {
+  elements.animationFamily.replaceChildren(
+    ...styleGroups().map((group, index) => new Option(group.label, String(index)))
+  );
+  syncStylePicker();
+}
+
+/** Mirrors the hidden select into the family/variant pickers, the blurb and the style settings. */
+function syncStylePicker() {
+  const option = elements.animationStyle.options[elements.animationStyle.selectedIndex];
+  const group = option.parentElement;
+  const options = [...group.querySelectorAll('option')];
+  elements.animationFamily.value = String(styleGroups().indexOf(group));
+  elements.animationVariant.replaceChildren(...options.map((o) => new Option(o.textContent, o.value)));
+  elements.animationVariant.value = option.value;
+  elements.animationVariantControl.hidden = options.length < 2;
+  elements.animationVariantLabel.textContent = group.dataset.variantLabel || 'Variant';
+  elements.styleBlurb.textContent = option.dataset.blurb || '';
+  lastVariantByFamily.set(group.label, option.value);
+  elements.fourierSettings.hidden = !isFourierStyle(option.value);
+  elements.fourierDepthControl.hidden = !option.value.startsWith('fourier-3d');
+}
+
+function selectStyle(value) {
+  if (elements.animationStyle.value === value) return;
+  elements.animationStyle.value = value;
+  elements.animationStyle.dispatchEvent(new Event('change'));
+}
+
+// ---- Fourier settings ----------------------------------------------------------
+function readFourierControls() {
+  elements.fourierCirclesValue.value = elements.fourierCircles.value;
+  elements.fourierDepthValue.value = Number(elements.fourierDepth.value).toFixed(2);
+  setFourierOptions({
+    numCircles: Number(elements.fourierCircles.value),
+    depthSpread: Number(elements.fourierDepth.value),
+    followCam: elements.fourierFollow.checked,
+    fadeTrail: elements.fourierTrail.checked,
+    vignette: elements.fourierVignette.checked
+  });
+  timelineChanged();
+}
+
+function resetFourierControls() {
+  elements.fourierCircles.value = String(FOURIER_DEFAULTS.numCircles);
+  elements.fourierDepth.value = String(FOURIER_DEFAULTS.depthSpread);
+  elements.fourierFollow.checked = FOURIER_DEFAULTS.followCam;
+  elements.fourierTrail.checked = FOURIER_DEFAULTS.fadeTrail;
+  elements.fourierVignette.checked = FOURIER_DEFAULTS.vignette;
+  readFourierControls();
+  scheduleSaveSettings();
+}
+
+// ---- Live line preview & auto-generate ------------------------------------------
+// Adjusting a setting renders the line-art mask (no tracing, so it is quick) into the
+// Original card's "Lines" view; auto-generate traces a moment after adjusting stops.
+let linePreviewTimer = null;
+let autoGenerateTimer = null;
+
+function setSourceView(view, { render = true } = {}) {
+  state.sourceView = view;
+  const lines = view === 'lines';
+  elements.viewPhoto.classList.toggle('is-active', !lines);
+  elements.viewPhoto.setAttribute('aria-pressed', String(!lines));
+  elements.viewLines.classList.toggle('is-active', lines);
+  elements.viewLines.setAttribute('aria-pressed', String(lines));
+  elements.linePreview.hidden = !lines;
+  if (lines && render) renderLinePreview();
+}
+
+function renderLinePreview() {
+  window.clearTimeout(linePreviewTimer);
+  elements.sourcePreviewStage.classList.remove('is-updating');
+  if (!state.image || !state.cv) return;
+  if (state.busy) {
+    linePreviewTimer = window.setTimeout(renderLinePreview, 300);
+    return;
+  }
+  try {
+    const dimensions = fitDimensions(state.image.naturalWidth, state.image.naturalHeight);
+    let polygon = null;
+    try {
+      polygon = parsePolygon(
+        elements.polygon.value,
+        state.image.naturalWidth,
+        state.image.naturalHeight,
+        dimensions.width,
+        dimensions.height
+      );
+    } catch {
+      polygon = null; // an unfinished boundary shouldn't block the preview
+    }
+    // Face regions come from the last detection (detection itself only runs on Generate)
+    const regions = mergeEnhancementRegions([
+      ...(elements.enhanceFaces.checked ? state.faceRegions : []),
+      ...(elements.enableRoi.checked ? state.manualRegions : [])
+    ]);
+    const mask = renderMask(
+      state.cv,
+      state.image,
+      Number(elements.sigma.value),
+      Number(elements.epsilon.value),
+      Number(elements.minArea.value),
+      polygon,
+      regions,
+      elements.emphasizeRois.checked && regions.length > 0
+    );
+    const canvas = elements.linePreview;
+    canvas.width = mask.width;
+    canvas.height = mask.height;
+    canvas.getContext('2d').putImageData(
+      new ImageData(new Uint8ClampedArray(maskToRgba(mask).buffer), mask.width, mask.height),
+      0,
+      0
+    );
+  } catch (error) {
+    setMessage(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+/** Called whenever a tracing setting changes. */
+function settingsAdjusted({ preview = true } = {}) {
+  if (!state.image || !state.cv) return;
+  if (preview && elements.livePreview.checked) {
+    // The debounced render below draws it; showing the view now just flips the card
+    if (state.sourceView !== 'lines') setSourceView('lines', { render: false });
+    elements.sourcePreviewStage.classList.add('is-updating');
+    window.clearTimeout(linePreviewTimer);
+    linePreviewTimer = window.setTimeout(renderLinePreview, 160);
+  }
+  if (elements.autoGenerate.checked) {
+    window.clearTimeout(autoGenerateTimer);
+    autoGenerateTimer = window.setTimeout(autoGenerateNow, 900);
+  }
+}
+
+function autoGenerateNow() {
+  if (!elements.autoGenerate.checked || !state.image || !state.cv) return;
+  if (state.busy) {
+    autoGenerateTimer = window.setTimeout(autoGenerateNow, 600);
+    return;
+  }
+  if (state.additions.length > 0) {
+    setMessage('Auto-regenerate is paused because you have drawn strokes. Click Generate SVG to replace them.');
+    return;
+  }
+  void generateSvg();
+}
+
+// ---- Persisted settings ------------------------------------------------------------
+const SETTINGS_KEY = 'lineart-studio:settings:v1';
+const PERSISTED_CONTROLS = [
+  'sigma', 'epsilon', 'min-area', 'boundary-mode', 'background', 'live-preview', 'auto-generate',
+  'enhance-faces', 'emphasize-rois', 'brush-style', 'brush-size', 'brush-color', 'animation-style',
+  'animation-duration', 'animation-hold', 'playback-loop', 'fourier-circles', 'fourier-depth',
+  'fourier-follow', 'fourier-trail', 'fourier-vignette', 'reference-opacity'
+];
+let saveSettingsTimer = null;
+
+function scheduleSaveSettings() {
+  window.clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = window.setTimeout(saveSettings, 300);
+}
+
+function saveSettings() {
+  window.clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = null;
+  const values = {};
+  for (const id of PERSISTED_CONTROLS) {
+    const control = document.getElementById(id);
+    if (control) values[id] = control.type === 'checkbox' ? control.checked : control.value;
+  }
+  values.durationAuto = durationAuto();
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(values));
+  } catch {
+    // storage unavailable (private mode, blocked): settings just won't persist
+  }
+}
+
+/** Restores saved control values, firing each control's own handler so outputs stay in sync. */
+function loadSettings() {
+  let values = null;
+  try {
+    values = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+  } catch {
+    values = null;
+  }
+  if (!values || typeof values !== 'object') return;
+  for (const id of PERSISTED_CONTROLS) {
+    const control = document.getElementById(id);
+    if (!control || !(id in values)) continue;
+    if (control.type === 'checkbox') {
+      control.checked = Boolean(values[id]);
+      control.dispatchEvent(new Event('change'));
+    } else {
+      const value = String(values[id]);
+      if (control.tagName === 'SELECT' && ![...control.options].some((o) => o.value === value)) continue;
+      control.value = value;
+      control.dispatchEvent(new Event(control.tagName === 'SELECT' ? 'change' : 'input'));
+    }
+  }
+  if (values.durationAuto) setDuration(naturalDuration(elements.animationStyle.value), { auto: true });
+}
+
+// ---- Recording ---------------------------------------------------------------
+function formatRemaining(seconds) {
+  if (seconds < 60) return `${Math.max(1, Math.ceil(seconds))} s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(Math.round(seconds - minutes * 60)).padStart(2, '0')}`;
+}
+
+function reportRecording(label, progress, startedAt) {
+  const elapsed = (performance.now() - startedAt) / 1000;
+  const eta = progress > 0.02 && elapsed > 1
+    ? ` · about ${formatRemaining((elapsed * (1 - progress)) / progress)} left`
+    : '';
+  const text = `Recording ${label.toLowerCase()}… ${Math.round(progress * 100)}%${eta}`;
+  setArtworkMessage(text);
+  setStageLoading(text, { progress });
+}
+
+function cancelRecording() {
+  if (state.recordAbort) {
+    state.recordAbort.abort();
+    setStageLoading('Cancelling…', { progress: null });
+  }
 }
 
 async function recordAnimation() {
   if (!state.svg || state.busy) return;
   const label = animationLabel();
+  const style = elements.animationStyle.value;
+  const duration = animationDuration();
+  const hold = holdDuration();
   stopAnimation();
   state.busy = true;
+  const controller = new AbortController();
+  state.recordAbort = controller;
   updateButtons();
   elements.downloadWebM.hidden = true;
   if (state.webmUrl) {
@@ -2108,44 +2671,41 @@ async function recordAnimation() {
   }
   setArtworkMessage(`Preparing the ${label.toLowerCase()} recording…`);
   setStageLoading(`Preparing ${label.toLowerCase()} recording…`, { progress: null });
+  elements.stageCancel.hidden = false;
   // let the message paint; the timeout keeps recording from stalling when the tab is hidden (no animation frames run)
   await nextPaint();
 
   try {
-    if (isCanvasStyle(elements.animationStyle.value)) {
-      const style = elements.animationStyle.value;
+    const session = await ensureSession();
+    renderAt(duration);
+    const startedAt = performance.now();
+    const onProgress = (progress) => reportRecording(label, progress, startedAt);
+    let blob;
+    if (session.kind === 'canvas') {
+      // A fresh reveal, so the stateful ink styles record from a clean start
       const reveal = await createCanvasReveal(style);
-      const { context } = prepareInkReveal(reveal);
-      const duration = Number(elements.animationDuration.value);
-      reveal.render(context, duration, duration);
-      const blob = await recordInkWebM(
-        await createCanvasReveal(style),
-        duration,
-        Number(elements.animationHold.value),
-        (progress) => reportRecording(label, progress)
-      );
-      state.webmUrl = URL.createObjectURL(blob);
-      elements.downloadWebM.href = state.webmUrl;
-      elements.downloadWebM.hidden = false;
-      setArtworkMessage('WebM recording is ready to download.');
-      return;
+      blob = await recordInkWebM(reveal, duration, hold, onProgress, { signal: controller.signal });
+    } else {
+      blob = await recordWebM(session.node, session.reveal, duration, hold, onProgress, { signal: controller.signal });
     }
-    const root = prepareReveal();
-    const blob = await recordWebM(
-      root,
-      state.reveal,
-      Number(elements.animationDuration.value),
-      Number(elements.animationHold.value),
-      (progress) => reportRecording(label, progress)
-    );
+    renderAt(timelineLength());
     state.webmUrl = URL.createObjectURL(blob);
     elements.downloadWebM.href = state.webmUrl;
+    elements.downloadWebM.download = `lineart-${style}-${duration}s.webm`;
     elements.downloadWebM.hidden = false;
-    setArtworkMessage('WebM recording is ready to download.');
+    setArtworkMessage(`WebM ready: ${elements.downloadWebM.download}`);
+    showToast('WebM recording is ready to download.');
   } catch (error) {
-    setArtworkMessage(error instanceof Error ? error.message : String(error), true);
+    if (error?.name === 'AbortError') {
+      setArtworkMessage('Recording cancelled.');
+      showToast('Recording cancelled.');
+    } else {
+      setArtworkMessage(error instanceof Error ? error.message : String(error), true);
+    }
   } finally {
+    state.recordAbort = null;
     state.busy = false;
+    elements.stageCancel.hidden = true;
     clearStageLoading();
     updateButtons();
   }
@@ -2219,6 +2779,13 @@ for (const [input, output, suffix] of [
 ]) {
   input.addEventListener('input', () => {
     output.value = `${input.value}${suffix}`;
+    settingsAdjusted();
+  });
+}
+for (const input of [elements.enhanceFaces, elements.enableRoi, elements.emphasizeRois, elements.background]) {
+  input.addEventListener('change', () => {
+    updateButtons();
+    settingsAdjusted({ preview: input !== elements.background });
   });
 }
 
@@ -2227,10 +2794,77 @@ elements.brushSize.addEventListener('input', () => {
 });
 elements.brushStyle.addEventListener('change', updateDrawingButtonIcon);
 elements.animationDuration.addEventListener('input', () => {
-  elements.animationDurationValue.value = `${elements.animationDuration.value} s`;
+  setDuration(elements.animationDuration.value);
+});
+// The number box commits on Enter/blur so typing "45" doesn't jump through 4 first
+elements.animationDurationNumber.addEventListener('change', () => {
+  setDuration(elements.animationDurationNumber.value);
+});
+elements.animationDurationNumber.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') elements.animationDurationNumber.blur();
+});
+for (const chip of elements.durationPresets) {
+  chip.addEventListener('click', () => setDuration(chip.dataset.duration));
+}
+elements.durationAuto.addEventListener('click', () => {
+  if (durationAuto()) setDuration(animationDuration());
+  else setDuration(naturalDuration(elements.animationStyle.value), { auto: true });
 });
 elements.animationHold.addEventListener('input', () => {
   elements.animationHoldValue.value = `${elements.animationHold.value} s`;
+  timelineChanged();
+});
+elements.animationStyle.addEventListener('change', () => {
+  // A different style needs a new reveal: return to the artwork rather than leave a stale frame up
+  if (player.session) stopPlayback();
+  syncStylePicker();
+  if (durationAuto()) setDuration(naturalDuration(elements.animationStyle.value), { auto: true });
+});
+elements.playbackStop.addEventListener('click', stopPlayback);
+elements.playbackScrubber.addEventListener('pointerdown', () => {
+  player.resumeAfterScrub = player.playing;
+  if (player.playing) stopAnimation();
+});
+elements.playbackScrubber.addEventListener('input', async () => {
+  const time = Number(elements.playbackScrubber.value);
+  if (player.playing) stopAnimation();
+  if (!sessionValid() && !(await prepareSessionInteractive())) return;
+  renderAt(time);
+});
+elements.playbackScrubber.addEventListener('change', () => {
+  if (player.resumeAfterScrub) {
+    player.resumeAfterScrub = false;
+    startPlayback();
+  } else if (sessionValid()) {
+    setArtworkMessage(`Paused at ${formatClock(player.time)}.`);
+  }
+});
+elements.stageCancel.addEventListener('click', cancelRecording);
+window.addEventListener('keydown', (event) => {
+  if (isTypingTarget(event.target)) return;
+  // Undo / redo: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y (Cmd on macOS)
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const key = event.key.toLowerCase();
+    if (key === 'z' && !event.shiftKey) {
+      event.preventDefault();
+      undoLastStroke();
+    } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+      event.preventDefault();
+      redoLastStroke();
+    }
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === 'r' && !event.shiftKey && !state.drawingMode && state.svg && !state.busy) {
+    event.preventDefault();
+    recordAnimation();
+  } else if (event.key === 'Escape' && state.recordAbort) {
+    cancelRecording();
+  } else if (event.code === 'Space' && !state.drawingMode && state.svg &&
+    !event.target.closest?.('button, a, select, input')) {
+    event.preventDefault();
+    playReveal();
+  }
 });
 elements.traceButton.addEventListener('click', generateSvg);
 elements.downloadButton.addEventListener('click', () => {
@@ -2450,13 +3084,54 @@ elements.controlsDrawer.addEventListener('mouseleave', () => {
   if (state.drawerAutoOpened) setDrawerCollapsed(true);
 });
 elements.undoDrawing.addEventListener('click', undoLastStroke);
+elements.redoDrawing.addEventListener('click', redoLastStroke);
 elements.playAnimation.addEventListener('click', playReveal);
 elements.recordWebM.addEventListener('click', recordAnimation);
 elements.drawingCanvas.addEventListener('pointerdown', startStroke);
 elements.drawingCanvas.addEventListener('pointermove', continueStroke);
 elements.drawingCanvas.addEventListener('pointerup', finishStroke);
 elements.drawingCanvas.addEventListener('pointercancel', finishStroke);
+elements.animationFamily.addEventListener('change', () => {
+  const group = styleGroups()[Number(elements.animationFamily.value)];
+  if (!group) return;
+  selectStyle(lastVariantByFamily.get(group.label) || group.querySelector('option').value);
+});
+elements.animationVariant.addEventListener('change', () => selectStyle(elements.animationVariant.value));
+for (const control of [elements.fourierCircles, elements.fourierDepth]) {
+  control.addEventListener('input', readFourierControls);
+}
+for (const control of [elements.fourierFollow, elements.fourierTrail, elements.fourierVignette]) {
+  control.addEventListener('change', readFourierControls);
+}
+elements.fourierReset.addEventListener('click', resetFourierControls);
+elements.viewPhoto.addEventListener('click', () => setSourceView('photo'));
+elements.viewLines.addEventListener('click', () => setSourceView('lines'));
+elements.livePreview.addEventListener('change', () => {
+  if (!elements.livePreview.checked && state.sourceView === 'lines') setSourceView('photo');
+});
+elements.autoGenerate.addEventListener('change', () => {
+  if (elements.autoGenerate.checked) settingsAdjusted({ preview: false });
+});
+// Any control change is saved (debounced); file inputs and the boundary text are per-image
+document.addEventListener('input', (event) => {
+  if (PERSISTED_CONTROLS.includes(event.target.id)) scheduleSaveSettings();
+});
+document.addEventListener('change', (event) => {
+  if (PERSISTED_CONTROLS.includes(event.target.id)) scheduleSaveSettings();
+});
+// Flush a pending (debounced) save when the page goes away
+window.addEventListener('pagehide', () => {
+  if (saveSettingsTimer !== null) saveSettings();
+});
+history.subscribe(() => updateButtons());
+
 updateDrawingButtonIcon();
+buildStylePicker();
+loadSettings();
+syncStylePicker();
+readFourierControls();
+if (!durationAuto()) setDuration(elements.animationDuration.value);
+updateButtons();
 window.addEventListener('resize', () => {
   if (window.matchMedia('(max-width: 760px)').matches && state.drawerCollapsed) {
     state.drawerCollapsed = false;

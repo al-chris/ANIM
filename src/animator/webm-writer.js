@@ -7,6 +7,11 @@
  * The encoded frames are written into a WebM (Matroska) container by the small muxer below.
  */
 
+/** Throws an AbortError if the recording was cancelled through `signal`. */
+export function throwIfAborted(signal) {
+  if (signal?.aborted) throw new DOMException('Recording cancelled.', 'AbortError');
+}
+
 export function canEncodeFrames() {
   return typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
 }
@@ -56,8 +61,9 @@ async function pickCodec(width, height, fps) {
  * @param {number} o.fps
  * @param {(index:number, time:number) => (void|Promise<void>)} o.drawFrame  must leave the canvas fully drawn
  * @param {(progress:number) => void} [o.onProgress]
+ * @param {AbortSignal} [o.signal]  aborting stops after the current frame and rejects with an AbortError
  */
-export async function encodeFramesToWebM({ canvas, frameCount, fps, drawFrame, onProgress = () => {} }) {
+export async function encodeFramesToWebM({ canvas, frameCount, fps, drawFrame, onProgress = () => {}, signal }) {
   const { width, height } = canvas;
   const picked = await pickCodec(width, height, fps);
   if (!picked) throw new Error('This browser cannot encode VP9 or VP8 video.');
@@ -81,6 +87,7 @@ export async function encodeFramesToWebM({ canvas, frameCount, fps, drawFrame, o
   try {
     for (let i = 0; i < frameCount; i++) {
       if (failure) throw failure;
+      throwIfAborted(signal);
       await drawFrame(i, i / fps);
       const frame = new VideoFrame(canvas, { timestamp: Math.round(i * frameUs), duration: Math.round(frameUs) });
       encoder.encode(frame, { keyFrame: i % keyEvery === 0 });

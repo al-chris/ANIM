@@ -1,4 +1,4 @@
-import { canEncodeFrames, encodeFramesToWebM } from './webm-writer.js';
+import { canEncodeFrames, encodeFramesToWebM, throwIfAborted } from './webm-writer.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -205,7 +205,8 @@ export async function recordWebM(
   reveal,
   duration,
   holdDuration,
-  onProgress = () => {}
+  onProgress = () => {},
+  { signal } = {}
 ) {
   if (canEncodeFrames()) {
     // Frame-exact path: each frame's SVG is fully rasterised for its exact time before it is encoded.
@@ -224,7 +225,8 @@ export async function recordWebM(
         setRevealProgress(reveal, Math.min(duration, time), duration);
         await renderSvgFrame(svg, context, canvas.width, canvas.height);
       },
-      onProgress
+      onProgress,
+      signal
     });
     setRevealProgress(reveal, duration, duration);
     return blob;
@@ -272,6 +274,7 @@ export async function recordWebM(
     recorder.start();
     const startedAt = performance.now();
     while (true) {
+      throwIfAborted(signal);
       const recordingTime = Math.min(
         totalDuration,
         (performance.now() - startedAt) / 1000

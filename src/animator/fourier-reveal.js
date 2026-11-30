@@ -35,6 +35,9 @@ export function isFourierStyle(style) {
   return Object.prototype.hasOwnProperty.call(STYLES, style);
 }
 
+/** Natural length: FOURIER's original 14 s drawing + 2.8 s reveal, rounded. */
+export const FOURIER_NATURAL_DURATION = 18;
+
 /* ───────────────────────── SVG → edge map ───────────────────────── */
 
 function svgDimensions(svgString) {
@@ -1016,28 +1019,100 @@ class FourierEngine {
 
 /* ───────────────────────── Public API ───────────────────────── */
 
+/** User-tunable settings (the studio's "Fourier settings" panel). */
+export const FOURIER_DEFAULTS = Object.freeze({
+  numCircles: 600,   // epicycles kept (more = closer to the artwork, busier machinery)
+  followCam: true,   // zoom in on and follow the pen, pull back on the reveal
+  fadeTrail: true,   // older line fades to a ghost until the reveal
+  vignette: true,    // soften the frame edges while zoomed in
+  depthSpread: 0.55  // 3D only: how far the thread leaves the picture plane
+});
+
+const options = { ...FOURIER_DEFAULTS };
+
 // The FFT build depends only on the artwork, so it is reused across styles and replays.
 let cache = null;
+
+const yieldToBrowser = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Pushes the current options into an engine, recomputing only what a change needs. */
+function applyOptions(engine) {
+  engine.followCam = options.followCam;
+  engine.fadeTrail = options.fadeTrail;
+  engine.vignette = options.vignette;
+  if (!engine.N) {
+    engine.numCircles = options.numCircles;
+    engine.depthSpread = options.depthSpread;
+    return;
+  }
+  let recount = engine.numCircles !== options.numCircles;
+  if (engine.depthSpread !== options.depthSpread) {
+    engine.depthSpread = options.depthSpread;
+    engine.compute3dSpectrum();
+    recount = true;
+  }
+  if (recount) engine.setNumCircles(options.numCircles);
+}
+
+/** Updates the settings; existing reveals pick them up on their next frame. */
+export function setFourierOptions(next) {
+  Object.assign(options, next);
+  if (cache) applyOptions(cache.engine);
+}
+
+/** Runs the build in stages, yielding between them so the progress bar can paint. */
+async function buildEngine(svgString, onProgress) {
+  const { width, height } = svgDimensions(svgString);
+  onProgress('Rasterizing the artwork…', 0.05);
+  await yieldToBrowser();
+  const { map, w, h, img, url } = await rasterizeToEdgeMap(svgString, width, height);
+
+  const engine = new FourierEngine();
+  engine.artImage = img;
+  engine.numCircles = options.numCircles;
+  engine.depthSpread = options.depthSpread;
+  engine.width = w;
+  engine.height = h;
+
+  onProgress('Tracing outlines…', 0.2);
+  await yieldToBrowser();
+  const strokes = FourierEngine.strokesFromEdgeMap(map, w, h);
+  if (strokes.length > 0) {
+    onProgress(`Linking ${strokes.length} strokes into one line…`, 0.4);
+    await yieldToBrowser();
+    const tour = engine.buildTour(strokes);
+    engine.resampleTour(tour);
+    onProgress('Computing the Fourier series…', 0.65);
+    await yieldToBrowser();
+    engine.computeSpectrum();
+    onProgress('Computing the 3D thread…', 0.8);
+    await yieldToBrowser();
+    engine.compute3dSpectrum();
+    engine.setNumCircles(options.numCircles);
+  } else {
+    engine.buildFromStrokes(strokes, w, h);
+  }
+  onProgress('Ready', 1);
+  return { engine, width, height, url };
+}
 
 /**
  * Builds (or reuses) the Fourier engine for this SVG and configures it for `style`.
  * Returns a reveal compatible with the ink reveals: { width, height, render(ctx, time, duration), reset }.
+ * `onProgress(label, fraction)` reports the build stages.
  */
-export async function createFourierReveal(svgString, style) {
+export async function createFourierReveal(svgString, style, { onProgress = () => {} } = {}) {
   const cfg = STYLES[style];
   if (!cfg) throw new Error(`Unknown Fourier animation style: ${style}`);
 
   if (!cache || cache.svg !== svgString) {
-    const { width, height } = svgDimensions(svgString);
-    const { map, w, h, img, url } = await rasterizeToEdgeMap(svgString, width, height);
+    const built = await buildEngine(svgString, onProgress);
     if (cache) URL.revokeObjectURL(cache.url);
-    const engine = new FourierEngine();
-    engine.artImage = img;
-    engine.buildFromEdgeMap(map, w, h);
-    cache = { svg: svgString, engine, width, height, url };
+    cache = { svg: svgString, ...built };
   }
 
   const { engine, width, height } = cache;
+  applyOptions(engine);
   // Styles share one engine, so each reveal re-applies its own settings before drawing.
   const apply = () => {
     engine.dimension = cfg.dimension;
