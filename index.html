@@ -320,6 +320,7 @@
                   <button type="button" class="tool-button" data-brush="marker" role="radio" aria-checked="false" aria-label="Marker (3)" title="Marker (3)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
                   <button type="button" class="tool-button" data-brush="pencil" role="radio" aria-checked="false" aria-label="Pencil (4)" title="Pencil (4)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
                 </div>
+                <button type="button" class="tool-button" id="eraser-tool" aria-pressed="false" aria-label="Eraser (E)" title="Eraser (E) · Shift+E switches Cut / Whole"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.24 3.56 21.19 8.5a2 2 0 0 1 0 2.83L12 20.5h8V22H8.5l-4.7-4.7a2 2 0 0 1 0-2.83L13.41 3.56a2 2 0 0 1 2.83 0zM5.22 15.89 9.12 19.8h.76l3.53-3.54-4.95-4.95-3.24 3.24a.94.94 0 0 0 0 1.34z"></path></svg></button>
                 <button type="button" class="tool-button" id="hand-tool" aria-pressed="false" aria-label="Pan tool (H)" title="Pan: drag to move the canvas (H, or hold Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3.5a1.5 1.5 0 0 0-3 0V11h-.5V5.5a1.5 1.5 0 0 0-3 0v8.3l-1.6-1.7a1.6 1.6 0 0 0-2.3 2.2l4.3 5A5 5 0 0 0 10.7 21H14a6 6 0 0 0 6-6V7.5a1.5 1.5 0 0 0-3 0V11h-.5V4.5a1.5 1.5 0 0 0-3 0V11H13z"></path></svg></button>
                 <select id="brush-style" hidden aria-hidden="true" tabindex="-1">
                   <option value="calligraphy">Calligraphy</option>
@@ -328,17 +329,30 @@
                   <option value="pencil">Pencil</option>
                 </select>
                 <span class="tool-separator" aria-hidden="true"></span>
-                <label class="tool-size" for="brush-size" title="Brush size ( [ smaller · ] larger )">
+                <label class="tool-size" id="brush-size-control" for="brush-size" title="Brush size ( [ smaller · ] larger )">
                   <span class="tool-size-dot" id="brush-size-dot" aria-hidden="true"></span>
                   <input id="brush-size" type="range" min="1" max="24" step="1" value="6" aria-label="Brush size">
                   <output id="brush-size-value">6 px</output>
                 </label>
-                <label class="tool-color" for="brush-color" title="Ink colour">
+                <label class="tool-size eraser-only" id="eraser-size-control" for="eraser-size" title="Eraser size ( [ smaller · ] larger )">
+                  <span class="tool-size-ring" id="eraser-size-ring" aria-hidden="true"></span>
+                  <input id="eraser-size" type="range" min="2" max="80" step="1" value="12" aria-label="Eraser size">
+                  <output id="eraser-size-value">12 px</output>
+                </label>
+                <label class="tool-color brush-only" for="brush-color" title="Ink colour">
                   <input id="brush-color" type="color" value="#141414" aria-label="Ink colour">
                 </label>
+                <div class="tool-segmented eraser-only" role="radiogroup" aria-label="Eraser mode">
+                  <button type="button" data-eraser-mode="cut" role="radio" aria-checked="true" title="Cut: trims the lines under the eraser, splitting them cleanly (Shift+E)">Cut</button>
+                  <button type="button" data-eraser-mode="whole" role="radio" aria-checked="false" title="Whole: removes every line or drawn stroke you touch (Shift+E)">Whole</button>
+                </div>
+                <select id="eraser-mode" hidden aria-hidden="true" tabindex="-1">
+                  <option value="cut">Cut</option>
+                  <option value="whole">Whole</option>
+                </select>
                 <span class="tool-separator" aria-hidden="true"></span>
-                <button type="button" class="tool-button" id="draw-undo" aria-label="Undo stroke (Ctrl+Z)" title="Undo stroke (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"></path></svg></button>
-                <button type="button" class="tool-button" id="draw-redo" aria-label="Redo stroke (Ctrl+Shift+Z)" title="Redo stroke (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4 10.6C16.55 9 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22l2.36.78A8 8 0 0 1 11.5 10.5c1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"></path></svg></button>
+                <button type="button" class="tool-button" id="draw-undo" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"></path></svg></button>
+                <button type="button" class="tool-button" id="draw-redo" aria-label="Redo (Ctrl+Shift+Z)" title="Redo (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4 10.6C16.55 9 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22l2.36.78A8 8 0 0 1 11.5 10.5c1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"></path></svg></button>
                 <span class="tool-separator" aria-hidden="true"></span>
                 <button type="button" class="tool-done" id="draw-done" title="Finish drawing (Esc)">Done</button>
               </div>
@@ -414,7 +428,7 @@
                 class="button button-secondary icon-button"
                 id="undo-drawing"
                 type="button"
-                aria-label="Undo stroke (Ctrl+Z)"
+                aria-label="Undo (Ctrl+Z)"
                 disabled
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -427,7 +441,7 @@
                 class="button button-secondary icon-button"
                 id="redo-drawing"
                 type="button"
-                aria-label="Redo stroke (Ctrl+Shift+Z)"
+                aria-label="Redo (Ctrl+Shift+Z)"
                 disabled
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">

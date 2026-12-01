@@ -1980,3 +1980,90 @@ h2 {
   background: rgba(255, 255, 255, 0.06);
   color: #c9cbd4;
 }
+
+/* ---- Eraser ------------------------------------------------------------------ */
+/* Brush-only and eraser-only controls swap in the toolbar with the active tool */
+.draw-toolbar .eraser-only,
+.draw-toolbar.is-erasing .brush-only,
+.draw-toolbar.is-erasing #brush-size-control {
+  display: none;
+}
+
+.draw-toolbar.is-erasing .eraser-only {
+  display: flex;
+}
+
+.tool-size-ring {
+  display: inline-block;
+  flex: none;
+  border: 1.5px solid #ff8f8f;
+  border-radius: 50%;
+}
+
+.tool-segmented {
+  align-items: center;
+  gap: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.tool-segmented button {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #c9cbd4;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.tool-segmented button:hover:not(:disabled) {
+  color: #fff;
+}
+
+.tool-segmented button.is-active {
+  background: rgba(255, 143, 143, 0.18);
+  color: #ffb3b3;
+}
+
+.tool-segmented button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+#eraser-tool.is-active {
+  border-color: rgba(255, 143, 143, 0.5);
+  background: rgba(255, 143, 143, 0.16);
+  color: #ffb3b3;
+}
+
+/* Eraser cursor: dashed red ring for Cut, solid ring for Whole */
+.brush-cursor.is-eraser {
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  outline: 1.5px dashed #ff6b6b;
+  outline-offset: -1.5px;
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.brush-cursor.is-eraser.is-whole {
+  outline-style: solid;
+}
+
+.brush-cursor.is-eraser::before,
+.brush-cursor.is-eraser::after {
+  background: #ff6b6b;
+}
+
+/* Whole mode: lines about to be removed fade while you drag */
+#vector-svg [data-erase-preview] {
+  opacity: 0.18;
+}
+
+@container (max-width: 480px) {
+  .tool-segmented button {
+    padding: 0 6px;
+  }
+}

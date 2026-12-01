@@ -15,6 +15,7 @@ import {
   setFourierOptions
 } from './animator/fourier-reveal.js';
 import { HistoryManager } from './core/history.js';
+import { applyErase, findTouchedPaths } from './core/eraser.js';
 
 const MAX_DIMENSION = 750;
 const UPSCALE = 2;
@@ -129,6 +130,12 @@ const elements = {
   brushButtons: [...document.querySelectorAll('#draw-toolbar [data-brush]')],
   drawUndo: document.getElementById('draw-undo'),
   handTool: document.getElementById('hand-tool'),
+  eraserTool: document.getElementById('eraser-tool'),
+  eraserSize: document.getElementById('eraser-size'),
+  eraserSizeValue: document.getElementById('eraser-size-value'),
+  eraserSizeRing: document.getElementById('eraser-size-ring'),
+  eraserMode: document.getElementById('eraser-mode'),
+  eraserModeButtons: [...document.querySelectorAll('#draw-toolbar [data-eraser-mode]')],
   drawRedo: document.getElementById('draw-redo'),
   drawDone: document.getElementById('draw-done'),
   brushSizeDot: document.getElementById('brush-size-dot'),
@@ -208,6 +215,7 @@ const state = {
   pendingStrokes: [],
   vectorizing: false,
   drawingModeAfterQueue: null,
+  tool: 'brush', // 'brush' | 'eraser' (panning is layered on top; see zoom.hand)
   drawingMode: false,
   busy: false,
   recordAbort: null,
@@ -416,12 +424,15 @@ function updateButtons() {
   elements.drawUndo.disabled = elements.undoDrawing.disabled;
   elements.drawRedo.disabled = elements.redoDrawing.disabled;
   elements.drawDone.disabled = drawingLocked;
-  elements.undoAnchor.dataset.tooltip = canUndo ? 'Undo stroke (Ctrl+Z)' : 'Nothing to undo';
-  elements.redoAnchor.dataset.tooltip = history.canRedo() ? 'Redo stroke (Ctrl+Shift+Z)' : 'Nothing to redo';
+  elements.undoAnchor.dataset.tooltip = canUndo ? 'Undo (Ctrl+Z)' : 'Nothing to undo';
+  elements.redoAnchor.dataset.tooltip = history.canRedo() ? 'Redo (Ctrl+Shift+Z)' : 'Nothing to redo';
   elements.brushStyle.disabled = drawingLocked;
   elements.brushSize.disabled = drawingLocked;
   elements.brushColor.disabled = drawingLocked;
   for (const button of elements.brushButtons) button.disabled = drawingLocked;
+  elements.eraserTool.disabled = drawingLocked;
+  elements.eraserSize.disabled = drawingLocked;
+  for (const button of elements.eraserModeButtons) button.disabled = drawingLocked;
   elements.autoGenerate.disabled = state.busy;
   for (const control of elements.fourierSettings.querySelectorAll('input, button')) control.disabled = state.busy;
   elements.sourceViewToggle.hidden = !state.image || !state.cv;
@@ -2099,8 +2110,10 @@ function drawCurrentStroke() {
   const strokes = state.pendingStrokes.filter((stroke) => !stroke.cancelled);
   if (state.currentStroke) strokes.push(state.currentStroke);
   for (const stroke of strokes) {
-    drawBrushStroke(context, stroke.points, stroke.width, stroke.color, stroke.style);
+    if (stroke.kind === 'erase') drawEraseTrail(context, stroke);
+    else drawBrushStroke(context, stroke.points, stroke.width, stroke.color, stroke.style);
   }
+  refreshErasePreview();
 }
 
 function maximumBrushWidth(stroke) {
@@ -2141,12 +2154,14 @@ async function processStrokeQueue() {
   state.busy = true;
   updateButtons();
   // Most strokes trace in a few milliseconds; only show the chip for slow ones.
-  const chipTimer = window.setTimeout(() => setStageLoading('Vectorizing stroke…'), 250);
+  const chipTimer = window.setTimeout(() => {
+    setStageLoading(state.pendingStrokes[0]?.kind === 'erase' ? 'Erasing…' : 'Vectorizing stroke…');
+  }, 250);
   try {
     while (state.pendingStrokes.length > 0) {
       await nextPaint();
       const stroke = state.pendingStrokes[0];
-      const added = await vectorizeStroke(stroke);
+      const added = stroke.kind === 'erase' ? eraseFromArtwork(stroke) : await vectorizeStroke(stroke);
       state.pendingStrokes.shift();
       // Undone while it was being traced: take it back out (it stays redoable).
       if (added && stroke.cancelled) history.undo();
@@ -2260,10 +2275,131 @@ async function vectorizeStroke(stroke) {
 }
 
 /** Brush width in artwork (viewBox) units for the current size slider. */
-function currentBrushWidth() {
+/** ViewBox units per source-image pixel (brush and eraser sizes are in source pixels). */
+function viewBoxScale() {
   const viewBox = state.vectorSvg.viewBox.baseVal;
   const sourceWidth = Number(state.vectorSvg.getAttribute('width')) || viewBox.width / UPSCALE;
-  return Number(elements.brushSize.value) * viewBox.width / sourceWidth;
+  return viewBox.width / sourceWidth;
+}
+
+function currentBrushWidth() {
+  return Number(elements.brushSize.value) * viewBoxScale();
+}
+
+function currentEraserRadius() {
+  return Number(elements.eraserSize.value) / 2 * viewBoxScale();
+}
+
+// ---- Eraser -------------------------------------------------------------------
+// Erase gestures go through the same queue as pen strokes, so they apply in the
+// order they were made and undo/redo stay linear. Each applied erase stores
+// before/after snapshots of the artwork, which makes undo exact.
+function traceForEraser(pixels, width, height) {
+  return traceBitmap(pixels, width, height, { ...MASK_TRACE_CONFIG, filterSpeckle: 4 });
+}
+
+const ERASE_TRAIL = 'rgba(255, 92, 92, 0.38)';
+
+function drawEraseTrail(context, op) {
+  context.save();
+  context.fillStyle = ERASE_TRAIL;
+  context.strokeStyle = ERASE_TRAIL;
+  const radius = op.mode === 'whole' ? Math.max(1.5, op.radius * 0.35) : op.radius;
+  const { points } = op;
+  if (points.length === 1 || op.mode !== 'whole') {
+    context.beginPath();
+    context.arc(points[0].x, points[0].y, radius, 0, Math.PI * 2);
+    context.fill();
+  }
+  if (points.length > 1) {
+    context.lineWidth = radius * 2;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.beginPath();
+    context.moveTo(points[0].x, points[0].y);
+    for (const point of points.slice(1)) context.lineTo(point.x, point.y);
+    context.stroke();
+  }
+  context.restore();
+}
+
+/** In Whole mode, lines that will be removed fade out while you drag. */
+function refreshErasePreview() {
+  if (!state.vectorSvg) return;
+  for (const element of state.vectorSvg.querySelectorAll('[data-erase-preview]')) {
+    element.removeAttribute('data-erase-preview');
+  }
+  const ops = state.pendingStrokes.filter((op) => op.kind === 'erase' && !op.cancelled);
+  if (state.currentStroke?.kind === 'erase') ops.push(state.currentStroke);
+  for (const op of ops) {
+    if (op.mode !== 'whole' || !op.previewHits) continue;
+    for (const element of op.previewHits) element.setAttribute('data-erase-preview', '');
+  }
+}
+
+/** Adds the paths touched by the newest part of a Whole-mode gesture to its preview. */
+function extendErasePreview(op) {
+  if (op.mode !== 'whole' || !state.vectorSvg) return;
+  op.previewHits ??= new Set();
+  const tail = { ...op, points: op.points.slice(-2) };
+  for (const { path } of findTouchedPaths(state.vectorSvg, tail)) {
+    op.previewHits.add(path.closest('g[id^="added-stroke"]') || path);
+  }
+}
+
+function artworkSnapshot() {
+  return { svg: state.svg, additions: state.additions.slice() };
+}
+
+function restoreArtworkSnapshot(snapshot) {
+  state.svg = snapshot.svg;
+  state.additions = snapshot.additions.slice();
+  remountArtworkForEdit();
+  commitArtworkEdit();
+}
+
+/** Applies one erase gesture. Returns true when the artwork changed (and history was recorded). */
+function eraseFromArtwork(op) {
+  if (!state.vectorSvg?.isConnected) return false;
+  try {
+    const before = artworkSnapshot();
+    for (const element of state.vectorSvg.querySelectorAll('[data-erase-preview]')) {
+      element.removeAttribute('data-erase-preview');
+    }
+    const { changed, removedStrokeIds } = applyErase(state.vectorSvg, op, traceForEraser);
+    if (!changed) return false;
+    if (removedStrokeIds.size > 0) {
+      state.additions = state.additions.filter((addition) => !removedStrokeIds.has(addition.id));
+    }
+    state.svg = new XMLSerializer().serializeToString(state.vectorSvg);
+    const after = artworkSnapshot();
+    history.push({
+      description: 'erase',
+      undo: () => restoreArtworkSnapshot(before),
+      redo: () => restoreArtworkSnapshot(after)
+    });
+    scheduleSaveSettings();
+    return true;
+  } catch (error) {
+    setArtworkMessage(error instanceof Error ? error.message : String(error), true);
+    return false;
+  }
+}
+
+function setTool(tool) {
+  if (tool !== 'brush' && tool !== 'eraser') return;
+  if (state.currentStroke) cancelCurrentStroke();
+  state.tool = tool;
+  zoom.hand = false;
+  refreshPanCursor();
+  syncBrushControls();
+}
+
+function setEraserMode(mode) {
+  if (elements.eraserSize.disabled) return;
+  elements.eraserMode.value = mode;
+  elements.eraserMode.dispatchEvent(new Event('change', { bubbles: true }));
+  setTool('eraser');
 }
 
 // ---- Brush cursor ------------------------------------------------------------
@@ -2284,10 +2420,15 @@ function updateBrushCursor() {
   const viewBox = state.vectorSvg.viewBox.baseVal;
   const canvasBounds = elements.drawingCanvas.getBoundingClientRect();
   const previewBounds = elements.vectorPreview.getBoundingClientRect();
+  const erasing = state.tool === 'eraser';
   const style = elements.brushStyle.value;
   const settings = brushSettings(style);
-  const width = currentBrushWidth() * (style === 'calligraphy' ? 1 : settings.widthScale);
+  const width = erasing
+    ? currentEraserRadius() * 2
+    : currentBrushWidth() * (style === 'calligraphy' ? 1 : settings.widthScale);
   const diameter = Math.max(2, width * canvasBounds.width / viewBox.width);
+  cursor.classList.toggle('is-eraser', erasing);
+  cursor.classList.toggle('is-whole', erasing && elements.eraserMode.value === 'whole');
   cursor.style.width = `${diameter}px`;
   cursor.style.height = `${diameter}px`;
   cursor.style.transform = `translate(${brushCursor.x - previewBounds.left - diameter / 2}px, ${
@@ -2317,8 +2458,21 @@ function hideBrushCursor() {
 
 function syncBrushControls() {
   const style = elements.brushStyle.value;
+  const erasing = state.tool === 'eraser';
+  elements.drawToolbar.classList.toggle('is-erasing', erasing);
+  elements.eraserTool.classList.toggle('is-active', erasing);
+  elements.eraserTool.setAttribute('aria-pressed', String(erasing));
+  for (const button of elements.eraserModeButtons) {
+    const active = button.dataset.eraserMode === elements.eraserMode.value;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+  }
+  elements.eraserSizeValue.value = `${elements.eraserSize.value} px`;
+  const ring = Math.round(4 + (Number(elements.eraserSize.value) - 2) / 78 * 12);
+  elements.eraserSizeRing.style.width = `${ring}px`;
+  elements.eraserSizeRing.style.height = `${ring}px`;
   for (const button of elements.brushButtons) {
-    const active = button.dataset.brush === style;
+    const active = !erasing && button.dataset.brush === style;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-checked', String(active));
   }
@@ -2336,30 +2490,48 @@ function setBrushStyle(style) {
   if (!BRUSH_STYLES[style] || elements.brushStyle.disabled) return;
   elements.brushStyle.value = style;
   elements.brushStyle.dispatchEvent(new Event('change', { bubbles: true }));
+  setTool('brush');
 }
 
+/** [ and ] resize whichever tool is active. */
 function stepBrushSize(direction) {
-  if (elements.brushSize.disabled) return;
-  const size = Number(elements.brushSize.value);
-  // Larger brushes step faster so the whole range is a few presses away
-  const step = size >= 12 ? 2 : 1;
-  const next = Math.min(Number(elements.brushSize.max), Math.max(Number(elements.brushSize.min), size + direction * step));
+  const slider = state.tool === 'eraser' ? elements.eraserSize : elements.brushSize;
+  if (slider.disabled) return;
+  const size = Number(slider.value);
+  // Larger sizes step faster so the whole range is a few presses away
+  const step = size >= 40 ? 4 : size >= 12 ? 2 : 1;
+  const next = Math.min(Number(slider.max), Math.max(Number(slider.min), size + direction * step));
   if (next === size) return;
-  elements.brushSize.value = String(next);
-  elements.brushSize.dispatchEvent(new Event('input', { bubbles: true }));
-  elements.brushSize.dispatchEvent(new Event('change', { bubbles: true }));
+  slider.value = String(next);
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+  slider.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function startStroke(event) {
   if (!state.drawingMode || (state.busy && !state.vectorizing) || event.button !== 0) return;
   event.preventDefault();
+  try {
+    elements.drawingCanvas.setPointerCapture(event.pointerId);
+  } catch {
+    // The pointer already ended; the gesture still works while it stays over the canvas.
+  }
+  if (state.tool === 'eraser') {
+    state.currentStroke = {
+      kind: 'erase',
+      mode: elements.eraserMode.value === 'whole' ? 'whole' : 'cut',
+      radius: currentEraserRadius(),
+      points: [pointFromPointer(event)]
+    };
+    extendErasePreview(state.currentStroke);
+    drawCurrentStroke();
+    return;
+  }
   state.currentStroke = {
     points: [pointFromPointer(event)],
     width: currentBrushWidth(),
     color: elements.brushColor.value,
     style: elements.brushStyle.value
   };
-  elements.drawingCanvas.setPointerCapture(event.pointerId);
   drawCurrentStroke();
 }
 
@@ -2370,6 +2542,7 @@ function continueStroke(event) {
   const previous = state.currentStroke.points[state.currentStroke.points.length - 1];
   if (Math.hypot(point.x - previous.x, point.y - previous.y) < 0.7) return;
   state.currentStroke.points.push(point);
+  if (state.currentStroke.kind === 'erase') extendErasePreview(state.currentStroke);
   drawCurrentStroke();
 }
 
@@ -2487,14 +2660,16 @@ function undoLastStroke() {
     if (index >= 0) return;
   }
   if (state.busy || !history.canUndo()) return;
+  const kind = history.peek()?.description;
   history.undo();
-  showToast('Stroke removed. Redo with Ctrl+Shift+Z.');
+  showToast(kind === 'erase' ? 'Erase undone. Redo with Ctrl+Shift+Z.' : 'Stroke removed. Redo with Ctrl+Shift+Z.');
 }
 
 function redoLastStroke() {
   if (!state.svg || state.busy || !history.canRedo()) return;
+  const kind = history.redoStack[history.redoStack.length - 1]?.description;
   history.redo();
-  showToast('Stroke restored.');
+  showToast(kind === 'erase' ? 'Erase redone.' : 'Stroke restored.');
 }
 
 function getBaseCenterlines() {
@@ -2994,8 +3169,8 @@ function autoGenerateNow() {
     autoGenerateTimer = window.setTimeout(autoGenerateNow, 600);
     return;
   }
-  if (state.additions.length > 0) {
-    setMessage('Auto-regenerate is paused because you have drawn strokes. Click Generate SVG to replace them.');
+  if (state.additions.length > 0 || history.canUndo()) {
+    setMessage('Auto-regenerate is paused because you have edited the artwork. Click Generate SVG to start over.');
     return;
   }
   void generateSvg();
@@ -3005,7 +3180,7 @@ function autoGenerateNow() {
 const SETTINGS_KEY = 'lineart-studio:settings:v1';
 const PERSISTED_CONTROLS = [
   'sigma', 'epsilon', 'min-area', 'boundary-mode', 'background', 'live-preview', 'auto-generate',
-  'enhance-faces', 'emphasize-rois', 'paper-backdrop', 'brush-style', 'brush-size', 'brush-color', 'animation-style',
+  'enhance-faces', 'emphasize-rois', 'paper-backdrop', 'brush-style', 'brush-size', 'brush-color', 'eraser-size', 'eraser-mode', 'animation-style',
   'animation-duration', 'animation-hold', 'playback-loop', 'fourier-circles', 'fourier-depth',
   'fourier-follow', 'fourier-trail', 'fourier-vignette', 'reference-opacity'
 ];
@@ -3247,6 +3422,12 @@ elements.drawToolbar.addEventListener('pointerdown', (event) => {
 });
 elements.drawUndo.addEventListener('click', undoLastStroke);
 elements.handTool.addEventListener('click', () => setHandTool(!zoom.hand));
+elements.eraserTool.addEventListener('click', () => setTool(state.tool === 'eraser' ? 'brush' : 'eraser'));
+elements.eraserSize.addEventListener('input', syncBrushControls);
+elements.eraserMode.addEventListener('change', syncBrushControls);
+for (const button of elements.eraserModeButtons) {
+  button.addEventListener('click', () => setEraserMode(button.dataset.eraserMode));
+}
 elements.drawRedo.addEventListener('click', redoLastStroke);
 elements.drawDone.addEventListener('click', () => setDrawingMode(false));
 syncBrushControls();
@@ -3315,6 +3496,14 @@ window.addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 'd' && !event.shiftKey && state.svg && !event.repeat) {
     event.preventDefault();
     setDrawingMode(!state.drawingMode);
+    return;
+  }
+  if (event.key.toLowerCase() === 'e' && !state.drawingMode && state.svg && !event.repeat) {
+    event.preventDefault();
+    // The drawing-mode shortcut handler would see this same E and toggle back
+    event.stopImmediatePropagation();
+    setDrawingMode(true);
+    if (state.drawingMode) setTool('eraser');
     return;
   }
   if (event.key.toLowerCase() === 'b' && !event.shiftKey && state.svg) {
@@ -3485,6 +3674,10 @@ window.addEventListener('keydown', (event) => {
   } else if (event.key === ']') {
     event.preventDefault();
     stepBrushSize(1);
+  } else if (event.key.toLowerCase() === 'e' && !event.repeat) {
+    event.preventDefault();
+    if (event.shiftKey) setEraserMode(elements.eraserMode.value === 'whole' ? 'cut' : 'whole');
+    else setTool(state.tool === 'eraser' ? 'brush' : 'eraser');
   } else if (event.key.toLowerCase() === 'h' && !event.shiftKey && !event.repeat) {
     event.preventDefault();
     setHandTool(!zoom.hand);
