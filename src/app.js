@@ -20,6 +20,21 @@ const MAX_DIMENSION = 750;
 const UPSCALE = 2;
 const DEFAULT_P = 20;
 const DEFAULT_PHI = 0.6;
+// VTracer settings for the line-art mask. 'polygon' follows the mask's pixel edges, so the
+// SVG matches the Lines preview; 'spline' fitting inflated small strokes into blobs and
+// dropped about 1 in 6 short marks entirely.
+const MASK_TRACE_CONFIG = {
+  binary: true,
+  mode: 'polygon',
+  hierarchical: 'cutout',
+  cornerThreshold: 60,
+  lengthThreshold: 4,
+  maxIterations: 10,
+  spliceThreshold: 45,
+  colorPrecision: 6,
+  layerDifference: 16,
+  pathPrecision: 2
+};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BRUSH_STYLES = {
   calligraphy: { widthScale: 1, maxScale: 2, opacity: 1, cap: 'round', roughness: 0 },
@@ -166,6 +181,7 @@ const state = {
   baseCenterlines: null,
   manualRegions: [],
   faceRegions: [],
+  faceRegionsFor: null, // the image faceRegions were detected on
   currentRoi: null,
   activeRoiEdit: null,
   boundaryPoints: [],
@@ -469,6 +485,7 @@ function resizeRoiCanvas() {
   elements.roiCanvas.height = Math.max(1, Math.round(bounds.height * pixelRatio));
   refreshRoiCanvas();
   resizeBoundaryCanvas();
+  paintLinePreview();
 }
 
 function setDrawerCollapsed(collapsed, autoOpened = false) {
@@ -1154,6 +1171,7 @@ function finishRoiSelection(event) {
     elements.roiCanvas.style.cursor = 'crosshair';
     updateButtons();
     refreshRoiCanvas();
+    settingsAdjusted({ preview: state.sourceView === 'lines' });
     return;
   }
   if (!state.currentRoi) return;
@@ -1177,6 +1195,7 @@ function finishRoiSelection(event) {
   elements.roiStatus.textContent = 'Region added. Drag inside to move it, or use its handles to resize it.';
   updateButtons();
   refreshRoiCanvas();
+  settingsAdjusted({ preview: state.sourceView === 'lines' });
 }
 
 function clearManualRegions() {
@@ -1185,6 +1204,7 @@ function clearManualRegions() {
   elements.roiStatus.textContent = 'Custom regions cleared.';
   updateButtons();
   refreshRoiCanvas();
+  settingsAdjusted({ preview: state.sourceView === 'lines' });
 }
 
 function parsePolygon(value, sourceWidth, sourceHeight, scaledWidth, scaledHeight) {
@@ -1781,22 +1801,19 @@ async function generateSvg() {
       dimensions.width,
       dimensions.height
     );
-    if (elements.enhanceFaces.checked) {
+    // Reuse the detection the Lines preview already ran, so both use the same face regions
+    if (previewFaceDetection) await previewFaceDetection;
+    if (elements.enhanceFaces.checked && state.faceRegionsFor !== state.image) {
       setMessage('Detecting faces…');
       setStageLoading('Detecting faces… (the first run downloads the model)', {
         blocking: true,
         progress: null
       });
       await nextPaint();
+      state.faceRegions = await detectFaceRegions(state.image);
+      state.faceRegionsFor = state.image;
     }
-    state.faceRegions = elements.enhanceFaces.checked
-      ? await detectFaceRegions(state.image)
-      : [];
-    if (elements.enhanceFaces.checked) {
-      elements.roiStatus.textContent = state.faceRegions.length > 0
-        ? `Detected ${state.faceRegions.length} face region${state.faceRegions.length === 1 ? '' : 's'}.`
-        : 'No faces detected; only custom regions will be enhanced.';
-    }
+    if (elements.enhanceFaces.checked) elements.roiStatus.textContent = faceStatusText();
     refreshRoiCanvas();
     const enhancementRegions = mergeEnhancementRegions([
       ...(elements.enhanceFaces.checked ? state.faceRegions : []),
@@ -1821,17 +1838,8 @@ async function generateSvg() {
       emphasizeRegions
     );
     const config = {
-      binary: true,
-      mode: 'spline',
-      hierarchical: 'cutout',
-      cornerThreshold: 60,
-      lengthThreshold: 4,
-      maxIterations: 10,
-      spliceThreshold: 45,
-      filterSpeckle: Math.floor(Number(elements.minArea.value) * UPSCALE * UPSCALE / 4),
-      colorPrecision: 6,
-      layerDifference: 16,
-      pathPrecision: 2
+      ...MASK_TRACE_CONFIG,
+      filterSpeckle: Math.floor(Number(elements.minArea.value) * UPSCALE * UPSCALE / 4)
     };
     const tracedSvg = traceBitmap(
       maskToRgba(mask),
@@ -1882,6 +1890,7 @@ function loadImage(file) {
     state.image = image;
     state.manualRegions = [];
     state.faceRegions = [];
+    state.faceRegionsFor = null;
     state.currentRoi = null;
     state.activeRoiEdit = null;
     clearBoundary();
@@ -2641,7 +2650,7 @@ function renderLinePreview() {
   }
   try {
     const dimensions = fitDimensions(state.image.naturalWidth, state.image.naturalHeight);
-    let polygon = null;
+    let polygon;
     try {
       polygon = parsePolygon(
         elements.polygon.value,
@@ -2650,10 +2659,13 @@ function renderLinePreview() {
         dimensions.width,
         dimensions.height
       );
-    } catch {
-      polygon = null; // an unfinished boundary shouldn't block the preview
+    } catch (error) {
+      // Generate would fail on this boundary, so don't show a preview it can't produce
+      setMessage(`${error instanceof Error ? error.message : String(error)} Fix the boundary to update the preview.`, true);
+      return;
     }
-    // Face regions come from the last detection (detection itself only runs on Generate)
+    // Detect faces for the preview too; it re-renders once detection finishes
+    ensurePreviewFaceRegions();
     const regions = mergeEnhancementRegions([
       ...(elements.enhanceFaces.checked ? state.faceRegions : []),
       ...(elements.enableRoi.checked ? state.manualRegions : [])
@@ -2668,17 +2680,70 @@ function renderLinePreview() {
       regions,
       elements.emphasizeRois.checked && regions.length > 0
     );
-    const canvas = elements.linePreview;
-    canvas.width = mask.width;
-    canvas.height = mask.height;
-    canvas.getContext('2d').putImageData(
+    const source = document.createElement('canvas');
+    source.width = mask.width;
+    source.height = mask.height;
+    source.getContext('2d').putImageData(
       new ImageData(new Uint8ClampedArray(maskToRgba(mask).buffer), mask.width, mask.height),
       0,
       0
     );
+    linePreviewSource = source;
+    paintLinePreview();
   } catch (error) {
     setMessage(error instanceof Error ? error.message : String(error), true);
   }
+}
+
+// The mask is 2x the traced size; letting CSS shrink it uses a fast filter that thins
+// and greys fine lines. Downsample it once with high-quality smoothing to the on-screen
+// pixel size instead, so line weights look like the antialiased SVG.
+let linePreviewSource = null;
+
+function paintLinePreview() {
+  const source = linePreviewSource;
+  if (!source) return;
+  const canvas = elements.linePreview;
+  const bounds = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  const scale = bounds.width > 0 && bounds.height > 0
+    ? Math.min(1, Math.min(bounds.width / source.width, bounds.height / source.height) * ratio)
+    : 1;
+  canvas.width = Math.max(1, Math.round(source.width * scale));
+  canvas.height = Math.max(1, Math.round(source.height * scale));
+  const context = canvas.getContext('2d');
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+}
+
+let previewFaceDetection = null;
+
+function faceStatusText() {
+  return state.faceRegions.length > 0
+    ? `Detected ${state.faceRegions.length} face region${state.faceRegions.length === 1 ? '' : 's'}.`
+    : 'No faces detected; only custom regions will be enhanced.';
+}
+
+function ensurePreviewFaceRegions() {
+  if (!elements.enhanceFaces.checked || state.faceRegionsFor === state.image || previewFaceDetection) return;
+  const image = state.image;
+  elements.roiStatus.textContent = 'Detecting faces for the preview…';
+  previewFaceDetection = detectFaceRegions(image)
+    .then((regions) => {
+      if (state.image !== image || !elements.enhanceFaces.checked) return;
+      state.faceRegions = regions;
+      state.faceRegionsFor = image;
+      elements.roiStatus.textContent = faceStatusText();
+      refreshRoiCanvas();
+      if (state.sourceView === 'lines') renderLinePreview();
+    })
+    .catch((error) => {
+      setMessage(error instanceof Error ? error.message : String(error), true);
+    })
+    .finally(() => {
+      previewFaceDetection = null;
+    });
 }
 
 /** Called whenever a tracing setting changes. */
@@ -2855,6 +2920,7 @@ elements.imageUpload.addEventListener('change', (event) => {
 elements.enhanceFaces.addEventListener('change', () => {
   if (!elements.enhanceFaces.checked) {
     state.faceRegions = [];
+    state.faceRegionsFor = null;
     elements.roiStatus.textContent = 'Draw rectangles on the source image. Move them by dragging inside, or resize them with their handles.';
   } else {
     elements.roiStatus.textContent = 'Face detection runs locally when you generate the SVG.';
@@ -2903,6 +2969,7 @@ elements.polygon.addEventListener('input', () => {
   state.currentBoundaryStroke = null;
   refreshBoundaryCanvas();
   updateButtons();
+  settingsAdjusted({ preview: state.sourceView === 'lines' });
 });
 elements.boundaryCanvas.addEventListener('pointerdown', startBoundaryEdit);
 elements.boundaryCanvas.addEventListener('pointermove', continueBoundaryEdit);
