@@ -74,6 +74,10 @@ const elements = {
   roiCount: document.getElementById('roi-count'),
   roiStatus: document.getElementById('roi-status'),
   background: document.getElementById('background'),
+  artworkViewToggle: document.getElementById('artwork-view-toggle'),
+  paperBackdrop: document.getElementById('paper-backdrop'),
+  togglePaper: document.getElementById('toggle-paper'),
+  toggleOverlay: document.getElementById('toggle-overlay'),
   traceButton: document.getElementById('trace-button'),
   downloadButton: document.getElementById('download-button'),
   message: document.getElementById('message'),
@@ -121,6 +125,14 @@ const elements = {
   undoDrawing: document.getElementById('undo-drawing'),
   redoDrawing: document.getElementById('redo-drawing'),
   undoAnchor: document.getElementById('undo-anchor'),
+  drawToolbar: document.getElementById('draw-toolbar'),
+  brushButtons: [...document.querySelectorAll('#draw-toolbar [data-brush]')],
+  drawUndo: document.getElementById('draw-undo'),
+  handTool: document.getElementById('hand-tool'),
+  drawRedo: document.getElementById('draw-redo'),
+  drawDone: document.getElementById('draw-done'),
+  brushSizeDot: document.getElementById('brush-size-dot'),
+  brushCursor: document.getElementById('brush-cursor'),
   redoAnchor: document.getElementById('redo-anchor'),
   animationFamily: document.getElementById('animation-family'),
   animationVariant: document.getElementById('animation-variant'),
@@ -191,6 +203,11 @@ const state = {
   additions: [],
   reveal: null,
   currentStroke: null,
+  // Finished strokes waiting to be vectorized; they stay painted on the drawing
+  // canvas until their vector replaces them, so drawing never has to wait.
+  pendingStrokes: [],
+  vectorizing: false,
+  drawingModeAfterQueue: null,
   drawingMode: false,
   busy: false,
   recordAbort: null,
@@ -258,10 +275,14 @@ const zoom = {
   x: 0,
   y: 0,
   space: false,
+  hand: false, // sticky pan tool (H): works where holding a key blocks trackpad clicks
   pan: null,
   pinch: null,
   pointers: new Map()
 };
+
+// Last hover position of the brush outline (see "Brush cursor" below)
+const brushCursor = { x: 0, y: 0, visible: false };
 
 function applyZoom() {
   const { scale, x, y } = zoom;
@@ -269,15 +290,12 @@ function applyZoom() {
     ? ''
     : `translate(${x}px, ${y}px) scale(${scale})`;
   elements.zoomReset.textContent = `${Math.round(scale * 100)}%`;
+  updateBrushCursor();
 }
 
 function clampZoomPan() {
-  if (zoom.scale <= ZOOM_MIN) {
-    zoom.x = 0;
-    zoom.y = 0;
-    return;
-  }
-  // Always keep a margin of artwork inside the preview.
+  // Panning works at every zoom level (including 100%); just keep a margin of
+  // artwork inside the preview so it can't be lost off-screen.
   const keep = 48;
   const limitX = Math.max(0, (elements.vectorViewport.offsetWidth * zoom.scale
     + elements.vectorPreview.clientWidth) / 2 - keep);
@@ -318,19 +336,19 @@ function resetZoom() {
   applyZoom();
 }
 
+// Sliders, colour pickers, checkboxes and buttons don't take text, so shortcuts
+// keep working after one of them was clicked.
+const NON_TEXT_INPUTS = new Set(['range', 'color', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file']);
 function isTypingTarget(target) {
-  return Boolean(target?.closest?.('input, textarea, select, [contenteditable]'));
+  const field = target?.closest?.('input, textarea, select, [contenteditable]');
+  if (!field) return false;
+  return !(field.tagName === 'INPUT' && NON_TEXT_INPUTS.has(field.type));
 }
 
 function cancelCurrentStroke() {
   if (!state.currentStroke) return;
   state.currentStroke = null;
-  elements.drawingCanvas.getContext('2d').clearRect(
-    0,
-    0,
-    elements.drawingCanvas.width,
-    elements.drawingCanvas.height
-  );
+  drawCurrentStroke();
 }
 
 function pinchMetrics() {
@@ -388,14 +406,22 @@ function updateButtons() {
   elements.clearRois.disabled = state.manualRegions.length === 0 || state.busy;
   elements.clearBoundary.disabled = state.boundaryPoints.length === 0 || state.busy;
   elements.downloadButton.disabled = !hasArtwork || state.busy;
-  elements.toggleDrawing.disabled = !hasArtwork || state.busy;
-  elements.undoDrawing.disabled = !history.canUndo() || state.busy;
+  // Vectorizing drawn strokes runs in the background: drawing, brush changes and
+  // undo stay available (undo/exit are queued until the strokes are done).
+  const drawingLocked = state.busy && !state.vectorizing;
+  const canUndo = history.canUndo() || state.pendingStrokes.some((stroke) => !stroke.cancelled);
+  elements.toggleDrawing.disabled = !hasArtwork || drawingLocked;
+  elements.undoDrawing.disabled = !canUndo || drawingLocked;
   elements.redoDrawing.disabled = !history.canRedo() || state.busy;
-  elements.undoAnchor.dataset.tooltip = history.canUndo() ? 'Undo stroke (Ctrl+Z)' : 'Nothing to undo';
+  elements.drawUndo.disabled = elements.undoDrawing.disabled;
+  elements.drawRedo.disabled = elements.redoDrawing.disabled;
+  elements.drawDone.disabled = drawingLocked;
+  elements.undoAnchor.dataset.tooltip = canUndo ? 'Undo stroke (Ctrl+Z)' : 'Nothing to undo';
   elements.redoAnchor.dataset.tooltip = history.canRedo() ? 'Redo stroke (Ctrl+Shift+Z)' : 'Nothing to redo';
-  elements.brushStyle.disabled = state.busy;
-  elements.brushSize.disabled = state.busy;
-  elements.brushColor.disabled = state.busy;
+  elements.brushStyle.disabled = drawingLocked;
+  elements.brushSize.disabled = drawingLocked;
+  elements.brushColor.disabled = drawingLocked;
+  for (const button of elements.brushButtons) button.disabled = drawingLocked;
   elements.autoGenerate.disabled = state.busy;
   for (const control of elements.fourierSettings.querySelectorAll('input, button')) control.disabled = state.busy;
   elements.sourceViewToggle.hidden = !state.image || !state.cv;
@@ -414,8 +440,10 @@ function updateButtons() {
 }
 
 function updateDrawingButtonLabel() {
-  const label = state.drawingMode ? 'Finish drawing' : 'Draw on canvas';
+  const label = state.drawingMode ? 'Finish drawing (D or Esc)' : 'Draw on canvas (D)';
   elements.toggleDrawing.setAttribute('aria-label', label);
+  elements.toggleDrawing.setAttribute('aria-pressed', String(state.drawingMode));
+  elements.toggleDrawing.classList.toggle('is-active', state.drawingMode);
   elements.toggleDrawing.dataset.tooltip = label;
   updateDrawingButtonIcon();
 }
@@ -512,9 +540,51 @@ function refreshReferenceOverlay() {
   }
   elements.referenceOverlay.style.opacity = `${Number(elements.referenceOpacity.value) / 100}`;
   elements.referenceOverlay.hidden = !visible;
+  elements.toggleOverlay.setAttribute('aria-pressed', String(elements.showReference.checked));
+  elements.artworkViewToggle.hidden = !state.svg;
+  applyPaperBackdrop();
   elements.referenceHelp.textContent = state.referenceUsesCustomImage
     ? 'Custom image appears beneath the SVG while drawing.'
     : 'The source image appears beneath the SVG while drawing.';
+}
+
+// ---- Artwork backdrop (view only) ---------------------------------------------
+// The generated SVG is always transparent. "Paper" paints white behind the
+// artwork on screen only, layered beneath the reference overlay, so line art is
+// readable on the dark UI without ever hiding the overlay. Whether the
+// downloaded file gets a white background is a separate export option.
+function applyPaperBackdrop() {
+  const paper = elements.paperBackdrop.checked;
+  elements.vectorViewport.classList.toggle('has-paper', paper);
+  elements.togglePaper.setAttribute('aria-pressed', String(paper));
+}
+
+function setPaperBackdrop(paper) {
+  elements.paperBackdrop.checked = paper;
+  elements.paperBackdrop.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function setOverlayVisible(visible) {
+  if (!state.svg || elements.showReference.checked === visible) return;
+  elements.showReference.checked = visible;
+  elements.showReference.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+/** The SVG as downloaded: the export background option is applied here, never to the working artwork. */
+function exportSvgMarkup() {
+  if (!elements.background.checked) return state.svg;
+  const root = parseSvg(state.svg);
+  const viewBox = root.viewBox.baseVal;
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('x', String(viewBox.x));
+  rect.setAttribute('y', String(viewBox.y));
+  rect.setAttribute('width', String(viewBox.width));
+  rect.setAttribute('height', String(viewBox.height));
+  rect.setAttribute('fill', '#fff');
+  root.insertBefore(rect, root.firstChild);
+  root.removeAttribute('id');
+  root.removeAttribute('class');
+  return new XMLSerializer().serializeToString(root);
 }
 
 function setReferenceControlsVisible(visible) {
@@ -1711,7 +1781,8 @@ function mountSvg(svgRoot) {
   elements.vectorViewport.hidden = false;
   elements.resultEmpty.hidden = true;
   elements.fullscreenToggle.hidden = false;
-  elements.drawingCanvas.hidden = true;
+  // Undo/redo remount the artwork mid-session; the canvas must stay usable then.
+  elements.drawingCanvas.hidden = !state.drawingMode;
   resizeVectorStage();
   refreshReferenceOverlay();
 }
@@ -1726,8 +1797,14 @@ function resizeVectorStage() {
   );
   elements.vectorViewport.style.width = `${Math.max(1, viewBox.width * scale)}px`;
   elements.vectorViewport.style.height = `${Math.max(1, viewBox.height * scale)}px`;
-  elements.drawingCanvas.width = Math.ceil(viewBox.width);
-  elements.drawingCanvas.height = Math.ceil(viewBox.height);
+  const canvasWidth = Math.ceil(viewBox.width);
+  const canvasHeight = Math.ceil(viewBox.height);
+  // Resizing a canvas wipes it, so only do it when needed and repaint pending strokes.
+  if (elements.drawingCanvas.width !== canvasWidth || elements.drawingCanvas.height !== canvasHeight) {
+    elements.drawingCanvas.width = canvasWidth;
+    elements.drawingCanvas.height = canvasHeight;
+  }
+  drawCurrentStroke();
   clampZoomPan();
   applyZoom();
 }
@@ -1741,10 +1818,14 @@ function clearResult() {
   state.additions = [];
   state.reveal = null;
   state.currentStroke = null;
+  state.pendingStrokes = [];
+  state.drawingModeAfterQueue = null;
   state.drawingMode = false;
   state.sourceRailCollapsed = false;
   elements.zoomControls.hidden = true;
+  elements.drawToolbar.hidden = true;
   elements.vectorPreview.classList.remove('is-drawing');
+  hideBrushCursor();
   resetZoom();
   if (state.webmUrl) {
     URL.revokeObjectURL(state.webmUrl);
@@ -1853,7 +1934,7 @@ async function generateSvg() {
       mask.sourceHeight,
       mask.width,
       mask.height,
-      elements.background.checked
+      false // the working artwork stays transparent; see exportSvgMarkup()
     );
     state.mask = mask;
     state.additions = [];
@@ -2011,17 +2092,15 @@ function smoothPath(points) {
   return path;
 }
 
+/** Repaints the live canvas: strokes still waiting to be vectorized, then the one being drawn. */
 function drawCurrentStroke() {
   const context = elements.drawingCanvas.getContext('2d');
   context.clearRect(0, 0, elements.drawingCanvas.width, elements.drawingCanvas.height);
-  if (!state.currentStroke) return;
-  drawBrushStroke(
-    context,
-    state.currentStroke.points,
-    state.currentStroke.width,
-    state.currentStroke.color,
-    state.currentStroke.style
-  );
+  const strokes = state.pendingStrokes.filter((stroke) => !stroke.cancelled);
+  if (state.currentStroke) strokes.push(state.currentStroke);
+  for (const stroke of strokes) {
+    drawBrushStroke(context, stroke.points, stroke.width, stroke.color, stroke.style);
+  }
 }
 
 function maximumBrushWidth(stroke) {
@@ -2055,13 +2134,42 @@ function strokeCrop(stroke, width, height) {
   };
 }
 
-async function vectorizeStroke(stroke) {
+/** Vectorizes finished strokes one at a time, in order, while drawing continues. */
+async function processStrokeQueue() {
+  if (state.vectorizing) return;
+  state.vectorizing = true;
   state.busy = true;
   updateButtons();
-  setArtworkMessage('Vectorizing pen stroke…');
-  setStageLoading('Vectorizing stroke…');
-  await nextPaint();
+  // Most strokes trace in a few milliseconds; only show the chip for slow ones.
+  const chipTimer = window.setTimeout(() => setStageLoading('Vectorizing stroke…'), 250);
+  try {
+    while (state.pendingStrokes.length > 0) {
+      await nextPaint();
+      const stroke = state.pendingStrokes[0];
+      const added = await vectorizeStroke(stroke);
+      state.pendingStrokes.shift();
+      // Undone while it was being traced: take it back out (it stays redoable).
+      if (added && stroke.cancelled) history.undo();
+      drawCurrentStroke();
+      updateButtons();
+    }
+  } finally {
+    window.clearTimeout(chipTimer);
+    state.vectorizing = false;
+    state.busy = false;
+    clearStageLoading();
+    updateButtons();
+  }
+  if (state.drawingModeAfterQueue !== null) {
+    const enabled = state.drawingModeAfterQueue;
+    state.drawingModeAfterQueue = null;
+    setDrawingMode(enabled);
+  }
+  updateButtons();
+}
 
+/** Traces one stroke into the artwork. Returns true when it was added (and pushed to history). */
+async function vectorizeStroke(stroke) {
   try {
     const viewBox = state.vectorSvg.viewBox.baseVal;
     const crop = strokeCrop(
@@ -2110,7 +2218,7 @@ async function vectorizeStroke(stroke) {
     const paths = [...parsed.querySelectorAll('path')];
     if (paths.length === 0) {
       showToast('That stroke was too small to vectorize. Try a longer stroke.', true);
-      return;
+      return false;
     }
 
     state.strokeCounter += 1;
@@ -2144,32 +2252,110 @@ async function vectorizeStroke(stroke) {
       undo: () => removeAddition(addition.id),
       redo: () => restoreAddition(addition)
     });
-    elements.drawingCanvas.getContext('2d').clearRect(
-      0,
-      0,
-      elements.drawingCanvas.width,
-      elements.drawingCanvas.height
-    );
-    setArtworkMessage('Use the pen or mouse on the artwork. Every completed stroke becomes a vector.');
-    showToast('Stroke added to the artwork.');
+    return true;
   } catch (error) {
     setArtworkMessage(error instanceof Error ? error.message : String(error), true);
-  } finally {
-    state.busy = false;
-    clearStageLoading();
-    updateButtons();
+    return false;
   }
 }
 
-function startStroke(event) {
-  if (!state.drawingMode || state.busy || event.button !== 0) return;
-  event.preventDefault();
+/** Brush width in artwork (viewBox) units for the current size slider. */
+function currentBrushWidth() {
   const viewBox = state.vectorSvg.viewBox.baseVal;
   const sourceWidth = Number(state.vectorSvg.getAttribute('width')) || viewBox.width / UPSCALE;
-  const brushScale = viewBox.width / sourceWidth;
+  return Number(elements.brushSize.value) * viewBox.width / sourceWidth;
+}
+
+// ---- Brush cursor ------------------------------------------------------------
+// An outline the size of the brush (at the current zoom) follows mouse and pen
+// hover, with a centre dot for precision. Touch input has no hover, so it is skipped.
+
+function brushCursorAllowed() {
+  return state.drawingMode && !panToolActive() && !zoom.pan && !zoom.pinch;
+}
+
+function updateBrushCursor() {
+  const cursor = elements.brushCursor;
+  if (!brushCursor.visible || !brushCursorAllowed() || !state.vectorSvg) {
+    cursor.hidden = true;
+    elements.vectorPreview.classList.remove('has-brush-cursor');
+    return;
+  }
+  const viewBox = state.vectorSvg.viewBox.baseVal;
+  const canvasBounds = elements.drawingCanvas.getBoundingClientRect();
+  const previewBounds = elements.vectorPreview.getBoundingClientRect();
+  const style = elements.brushStyle.value;
+  const settings = brushSettings(style);
+  const width = currentBrushWidth() * (style === 'calligraphy' ? 1 : settings.widthScale);
+  const diameter = Math.max(2, width * canvasBounds.width / viewBox.width);
+  cursor.style.width = `${diameter}px`;
+  cursor.style.height = `${diameter}px`;
+  cursor.style.transform = `translate(${brushCursor.x - previewBounds.left - diameter / 2}px, ${
+    brushCursor.y - previewBounds.top - diameter / 2}px)`;
+  cursor.dataset.style = style;
+  cursor.classList.toggle('is-small', diameter < 7);
+  cursor.hidden = false;
+  elements.vectorPreview.classList.add('has-brush-cursor');
+}
+
+function trackBrushCursor(event) {
+  if (event.pointerType === 'touch') {
+    hideBrushCursor();
+    return;
+  }
+  brushCursor.x = event.clientX;
+  brushCursor.y = event.clientY;
+  brushCursor.visible = true;
+  updateBrushCursor();
+}
+
+function hideBrushCursor() {
+  brushCursor.visible = false;
+  elements.brushCursor.hidden = true;
+  elements.vectorPreview.classList.remove('has-brush-cursor');
+}
+
+function syncBrushControls() {
+  const style = elements.brushStyle.value;
+  for (const button of elements.brushButtons) {
+    const active = button.dataset.brush === style;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+  }
+  elements.brushSizeValue.value = `${elements.brushSize.value} px`;
+  const size = Number(elements.brushSize.value);
+  const dot = Math.round(3 + (size - 1) / 23 * 11);
+  elements.brushSizeDot.style.width = `${dot}px`;
+  elements.brushSizeDot.style.height = `${dot}px`;
+  elements.brushSizeDot.style.background = elements.brushColor.value;
+  updateDrawingButtonIcon();
+  updateBrushCursor();
+}
+
+function setBrushStyle(style) {
+  if (!BRUSH_STYLES[style] || elements.brushStyle.disabled) return;
+  elements.brushStyle.value = style;
+  elements.brushStyle.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function stepBrushSize(direction) {
+  if (elements.brushSize.disabled) return;
+  const size = Number(elements.brushSize.value);
+  // Larger brushes step faster so the whole range is a few presses away
+  const step = size >= 12 ? 2 : 1;
+  const next = Math.min(Number(elements.brushSize.max), Math.max(Number(elements.brushSize.min), size + direction * step));
+  if (next === size) return;
+  elements.brushSize.value = String(next);
+  elements.brushSize.dispatchEvent(new Event('input', { bubbles: true }));
+  elements.brushSize.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function startStroke(event) {
+  if (!state.drawingMode || (state.busy && !state.vectorizing) || event.button !== 0) return;
+  event.preventDefault();
   state.currentStroke = {
     points: [pointFromPointer(event)],
-    width: Number(elements.brushSize.value) * brushScale,
+    width: currentBrushWidth(),
     color: elements.brushColor.value,
     style: elements.brushStyle.value
   };
@@ -2194,18 +2380,45 @@ function finishStroke(event) {
   }
   const stroke = state.currentStroke;
   state.currentStroke = null;
-  void vectorizeStroke(stroke);
+  state.pendingStrokes.push(stroke);
+  drawCurrentStroke();
+  updateButtons();
+  void processStrokeQueue();
 }
 
 function setDrawingMode(enabled) {
-  if (!state.svg || state.busy) return;
+  if (!state.svg) return;
+  if (state.vectorizing) {
+    // Finish tracing the strokes already drawn first, then switch.
+    state.drawingModeAfterQueue = enabled;
+    return;
+  }
+  if (state.busy) return;
   stopAnimation();
+  state.drawingMode = enabled;
   mountSvg(parseSvg(state.svg));
+  applyDrawingUi(enabled);
+  if (enabled) {
+    // Keep keyboard focus off the toggle button so Space pans instead of
+    // re-pressing it, and shortcuts reach the canvas.
+    elements.vectorPreview.focus({ preventScroll: true });
+  }
+}
+
+/** Shows or hides the drawing chrome (canvas, toolbar, zoom) without remounting the artwork. */
+function applyDrawingUi(enabled) {
   state.drawingMode = enabled;
   elements.drawingCanvas.hidden = !enabled;
   elements.zoomControls.hidden = !enabled;
+  elements.drawToolbar.hidden = !enabled;
   elements.vectorPreview.classList.toggle('is-drawing', enabled);
-  if (!enabled) resetZoom();
+  if (!enabled) {
+    cancelCurrentStroke();
+    hideBrushCursor();
+    zoom.hand = false;
+    setSpaceHeld(false);
+    resetZoom();
+  }
   // Keep the reference drawer available whenever artwork exists so its
   // opacity/source controls do not appear to disappear between draw sessions.
   setReferenceControlsVisible(Boolean(state.svg));
@@ -2258,7 +2471,22 @@ function restoreAddition(addition) {
 }
 
 function undoLastStroke() {
-  if (!state.svg || state.busy || !history.canUndo()) return;
+  if (!state.svg) return;
+  if (state.currentStroke) {
+    cancelCurrentStroke();
+    return;
+  }
+  if (state.vectorizing) {
+    // Queued strokes are simply dropped; the one being traced right now is
+    // marked and removed as soon as it lands.
+    const index = state.pendingStrokes.findLastIndex((stroke) => !stroke.cancelled);
+    if (index > 0) state.pendingStrokes.splice(index, 1);
+    else if (index === 0) state.pendingStrokes[0].cancelled = true;
+    drawCurrentStroke();
+    updateButtons();
+    if (index >= 0) return;
+  }
+  if (state.busy || !history.canUndo()) return;
   history.undo();
   showToast('Stroke removed. Redo with Ctrl+Shift+Z.');
 }
@@ -2296,8 +2524,7 @@ function getBaseCenterlines() {
 }
 
 function prepareReveal() {
-  state.drawingMode = false;
-  updateDrawingButtonLabel();
+  if (state.drawingMode) applyDrawingUi(false);
   const style = elements.animationStyle.value;
   const centerlines = [];
   if (style === 'pen-sketch' || style === 'sequential') {
@@ -2335,8 +2562,7 @@ async function createCanvasReveal(style) {
 
 /** Mounts the plain artwork with a canvas on top for a canvas style, sized to the on-screen viewport. */
 function prepareInkReveal(reveal) {
-  state.drawingMode = false;
-  updateDrawingButtonLabel();
+  if (state.drawingMode) applyDrawingUi(false);
   mountSvg(parseSvg(state.svg));
   const canvas = document.createElement('canvas');
   canvas.className = 'ink-reveal-canvas';
@@ -2779,7 +3005,7 @@ function autoGenerateNow() {
 const SETTINGS_KEY = 'lineart-studio:settings:v1';
 const PERSISTED_CONTROLS = [
   'sigma', 'epsilon', 'min-area', 'boundary-mode', 'background', 'live-preview', 'auto-generate',
-  'enhance-faces', 'emphasize-rois', 'brush-style', 'brush-size', 'brush-color', 'animation-style',
+  'enhance-faces', 'emphasize-rois', 'paper-backdrop', 'brush-style', 'brush-size', 'brush-color', 'animation-style',
   'animation-duration', 'animation-hold', 'playback-loop', 'fourier-circles', 'fourier-depth',
   'fourier-follow', 'fourier-trail', 'fourier-vignette', 'reference-opacity'
 ];
@@ -2986,17 +3212,44 @@ for (const [input, output, suffix] of [
     settingsAdjusted();
   });
 }
-for (const input of [elements.enhanceFaces, elements.enableRoi, elements.emphasizeRois, elements.background]) {
+for (const input of [elements.enhanceFaces, elements.enableRoi, elements.emphasizeRois]) {
   input.addEventListener('change', () => {
     updateButtons();
-    settingsAdjusted({ preview: input !== elements.background });
+    settingsAdjusted();
   });
 }
-
-elements.brushSize.addEventListener('input', () => {
-  elements.brushSizeValue.value = `${elements.brushSize.value} px`;
+// Export-only: never regenerates, so drawn strokes are safe.
+elements.background.addEventListener('change', () => {
+  if (state.svg) {
+    showToast(elements.background.checked
+      ? 'Downloads will include a white background.'
+      : 'Downloads will have a transparent background.');
+  }
 });
-elements.brushStyle.addEventListener('change', updateDrawingButtonIcon);
+elements.paperBackdrop.addEventListener('change', applyPaperBackdrop);
+elements.togglePaper.addEventListener('click', () => setPaperBackdrop(!elements.paperBackdrop.checked));
+elements.toggleOverlay.addEventListener('click', () => setOverlayVisible(!elements.showReference.checked));
+
+elements.brushSize.addEventListener('input', syncBrushControls);
+elements.brushColor.addEventListener('input', syncBrushControls);
+elements.brushStyle.addEventListener('change', syncBrushControls);
+for (const button of elements.brushButtons) {
+  button.querySelector('path').setAttribute('d', BRUSH_ICON_PATHS[button.dataset.brush]);
+  button.addEventListener('click', () => {
+    setHandTool(false);
+    setBrushStyle(button.dataset.brush);
+  });
+}
+// Toolbar buttons don't keep focus after a mouse click, so Space still pans
+// and shortcuts still reach the canvas.
+elements.drawToolbar.addEventListener('pointerdown', (event) => {
+  if (event.target.closest('button')) event.preventDefault();
+});
+elements.drawUndo.addEventListener('click', undoLastStroke);
+elements.handTool.addEventListener('click', () => setHandTool(!zoom.hand));
+elements.drawRedo.addEventListener('click', redoLastStroke);
+elements.drawDone.addEventListener('click', () => setDrawingMode(false));
+syncBrushControls();
 elements.animationDuration.addEventListener('input', () => {
   setDuration(elements.animationDuration.value);
 });
@@ -3059,6 +3312,21 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === 'd' && !event.shiftKey && state.svg && !event.repeat) {
+    event.preventDefault();
+    setDrawingMode(!state.drawingMode);
+    return;
+  }
+  if (event.key.toLowerCase() === 'b' && !event.shiftKey && state.svg) {
+    event.preventDefault();
+    setPaperBackdrop(!elements.paperBackdrop.checked);
+    return;
+  }
+  if (event.key.toLowerCase() === 'o' && !event.shiftKey && state.svg) {
+    event.preventDefault();
+    setOverlayVisible(!elements.showReference.checked);
+    return;
+  }
   if (event.key.toLowerCase() === 'r' && !event.shiftKey && !state.drawingMode && state.svg && !state.busy) {
     event.preventDefault();
     recordAnimation();
@@ -3073,7 +3341,7 @@ window.addEventListener('keydown', (event) => {
 elements.traceButton.addEventListener('click', generateSvg);
 elements.downloadButton.addEventListener('click', () => {
   if (state.svg) {
-    downloadBlob(new Blob([state.svg], { type: 'image/svg+xml' }), 'lineart.svg');
+    downloadBlob(new Blob([exportSvgMarkup()], { type: 'image/svg+xml' }), 'lineart.svg');
   }
 });
 elements.toggleDrawing.addEventListener('click', () => {
@@ -3086,20 +3354,41 @@ elements.sourceRailHandle.addEventListener('click', () => {
   setSourceRailCollapsed(false);
 });
 // Zoom: wheel / trackpad pinch (ctrl+wheel) zoom the canvas only.
+// A trackpad two-finger drag arrives as plain wheel events; it pans, the way
+// design tools behave. Pinch (ctrl+wheel) and a mouse wheel zoom. Browsers don't
+// say which device sent a wheel event, so classify the first event of each
+// gesture: mouse notches are large whole steps with no sideways movement.
+const wheelGesture = { trackpad: false, until: 0 };
+function isTrackpadScroll(event) {
+  const now = performance.now();
+  if (now > wheelGesture.until) {
+    wheelGesture.trackpad = event.deltaMode === 0 && (
+      event.deltaX !== 0 || !Number.isInteger(event.deltaY) || Math.abs(event.deltaY) < 40
+    );
+  }
+  wheelGesture.until = now + 150;
+  return wheelGesture.trackpad;
+}
+
 elements.vectorPreview.addEventListener('wheel', (event) => {
   if (!state.drawingMode) return;
   event.preventDefault();
-  let delta = event.deltaY;
-  if (event.deltaMode === 1) delta *= 16;
-  else if (event.deltaMode === 2) delta *= 400;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+  if (!event.ctrlKey && isTrackpadScroll(event)) {
+    zoom.x -= event.deltaX * unit;
+    zoom.y -= event.deltaY * unit;
+    clampZoomPan();
+    applyZoom();
+    return;
+  }
   const speed = event.ctrlKey ? 0.01 : 0.0018;
-  zoomAt(zoom.scale * Math.exp(-delta * speed), event.clientX, event.clientY);
+  zoomAt(zoom.scale * Math.exp(-event.deltaY * unit * speed), event.clientX, event.clientY);
 }, { passive: false });
 
 // Pan: middle mouse, Space + drag, or two fingers. Registered in the capture
 // phase so a pan/pinch never starts a pen stroke.
 elements.vectorPreview.addEventListener('pointerdown', (event) => {
-  if (!state.drawingMode || event.target.closest('button, .zoom-controls')) return;
+  if (!state.drawingMode || event.target.closest('button, .zoom-controls, .draw-toolbar')) return;
   zoom.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (event.pointerType === 'touch' && zoom.pointers.size >= 2) {
     event.stopPropagation();
@@ -3110,7 +3399,7 @@ elements.vectorPreview.addEventListener('pointerdown', (event) => {
     zoom.pinch = { distance, x, y };
     return;
   }
-  if (event.button === 1 || (event.button === 0 && zoom.space)) {
+  if (event.button === 1 || (event.button === 0 && panToolActive())) {
     event.stopPropagation();
     event.preventDefault();
     zoom.pan = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -3155,6 +3444,7 @@ function endZoomPointer(event) {
   if (zoom.pan && zoom.pan.id === event.pointerId) {
     zoom.pan = null;
     elements.vectorPreview.classList.remove('is-panning');
+    updateBrushCursor();
   }
 }
 elements.vectorPreview.addEventListener('pointerup', endZoomPointer, true);
@@ -3164,15 +3454,47 @@ elements.zoomIn.addEventListener('click', () => zoomAtPreviewCenter(1.25));
 elements.zoomOut.addEventListener('click', () => zoomAtPreviewCenter(1 / 1.25));
 elements.zoomReset.addEventListener('click', resetZoom);
 
+function panToolActive() {
+  return zoom.space || zoom.hand;
+}
+
+function refreshPanCursor() {
+  elements.vectorPreview.classList.toggle('is-space', panToolActive());
+  elements.handTool.classList.toggle('is-active', zoom.hand);
+  elements.handTool.setAttribute('aria-pressed', String(zoom.hand));
+  updateBrushCursor();
+}
+
 function setSpaceHeld(held) {
   zoom.space = held;
-  elements.vectorPreview.classList.toggle('is-space', held);
+  refreshPanCursor();
+}
+
+function setHandTool(active) {
+  zoom.hand = active;
+  refreshPanCursor();
 }
 window.addEventListener('keydown', (event) => {
   if (!state.drawingMode || isTypingTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.code === 'Space' && !event.target.closest?.('button')) {
     event.preventDefault();
-    setSpaceHeld(true);
+    if (!event.repeat) setSpaceHeld(true);
+  } else if (event.key === '[') {
+    event.preventDefault();
+    stepBrushSize(-1);
+  } else if (event.key === ']') {
+    event.preventDefault();
+    stepBrushSize(1);
+  } else if (event.key.toLowerCase() === 'h' && !event.shiftKey && !event.repeat) {
+    event.preventDefault();
+    setHandTool(!zoom.hand);
+  } else if (['1', '2', '3', '4'].includes(event.key) && !event.shiftKey) {
+    event.preventDefault();
+    setHandTool(false);
+    setBrushStyle(elements.brushButtons[Number(event.key) - 1]?.dataset.brush);
+  } else if (event.key === 'Escape' && !document.fullscreenElement && !state.recordAbort) {
+    event.preventDefault();
+    setDrawingMode(false);
   } else if (event.key === '+' || event.key === '=') {
     zoomAtPreviewCenter(1.25);
   } else if (event.key === '-' || event.key === '_') {
@@ -3293,6 +3615,9 @@ elements.playAnimation.addEventListener('click', playReveal);
 elements.recordWebM.addEventListener('click', recordAnimation);
 elements.drawingCanvas.addEventListener('pointerdown', startStroke);
 elements.drawingCanvas.addEventListener('pointermove', continueStroke);
+elements.drawingCanvas.addEventListener('pointerover', trackBrushCursor);
+elements.drawingCanvas.addEventListener('pointermove', trackBrushCursor);
+elements.drawingCanvas.addEventListener('pointerleave', hideBrushCursor);
 elements.drawingCanvas.addEventListener('pointerup', finishStroke);
 elements.drawingCanvas.addEventListener('pointercancel', finishStroke);
 elements.animationFamily.addEventListener('change', () => {

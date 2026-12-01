@@ -193,8 +193,9 @@
           </div>
           <label class="check-control" for="background">
             <input id="background" type="checkbox">
-            <span>Add a white background to the SVG</span>
+            <span>White background in downloaded SVG</span>
           </label>
+          <small class="detail-help">Only changes the exported file. To see the artwork on white while you work, use Paper on the artwork card.</small>
           <label class="check-control" for="live-preview">
             <input id="live-preview" type="checkbox" checked>
             <span>Live line preview while adjusting</span>
@@ -286,6 +287,11 @@
           <article class="preview-card vector-preview-card" id="vector-card">
             <div class="card-heading">
               <h3>Vector artwork</h3>
+              <div class="view-toggle" id="artwork-view-toggle" role="group" aria-label="Artwork backdrop" hidden>
+                <input id="paper-backdrop" type="checkbox" checked hidden>
+                <button type="button" class="chip" id="toggle-paper" aria-pressed="true" title="White paper behind the artwork, beneath the overlay. View only, never changes the SVG (B)">Paper</button>
+                <button type="button" class="chip" id="toggle-overlay" aria-pressed="false" title="Show the reference image under the line art (O)">Overlay</button>
+              </div>
               <button
                 class="button button-secondary icon-button"
                 id="fullscreen-toggle"
@@ -300,18 +306,48 @@
                 </svg>
               </button>
             </div>
-            <div class="preview-image checkerboard" id="vector-preview">
+            <div class="preview-image checkerboard" id="vector-preview" tabindex="-1">
               <div class="empty-state" id="result-empty">Generate an SVG to see the result</div>
               <div class="vector-viewport" id="vector-viewport" hidden>
                 <img id="reference-overlay" alt="" hidden>
                 <svg id="vector-svg" class="vector-art" aria-label="Generated vector line art"></svg>
                 <canvas id="drawing-canvas" hidden aria-label="Draw over the vector artwork"></canvas>
               </div>
+              <div class="draw-toolbar" id="draw-toolbar" role="toolbar" aria-label="Drawing tools" hidden>
+                <div class="tool-group" role="radiogroup" aria-label="Brush style">
+                  <button type="button" class="tool-button" data-brush="calligraphy" role="radio" aria-checked="false" aria-label="Calligraphy brush (1)" title="Calligraphy (1)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
+                  <button type="button" class="tool-button" data-brush="monoline" role="radio" aria-checked="false" aria-label="Monoline pen (2)" title="Monoline pen (2)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
+                  <button type="button" class="tool-button" data-brush="marker" role="radio" aria-checked="false" aria-label="Marker (3)" title="Marker (3)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
+                  <button type="button" class="tool-button" data-brush="pencil" role="radio" aria-checked="false" aria-label="Pencil (4)" title="Pencil (4)"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></button>
+                </div>
+                <button type="button" class="tool-button" id="hand-tool" aria-pressed="false" aria-label="Pan tool (H)" title="Pan: drag to move the canvas (H, or hold Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3.5a1.5 1.5 0 0 0-3 0V11h-.5V5.5a1.5 1.5 0 0 0-3 0v8.3l-1.6-1.7a1.6 1.6 0 0 0-2.3 2.2l4.3 5A5 5 0 0 0 10.7 21H14a6 6 0 0 0 6-6V7.5a1.5 1.5 0 0 0-3 0V11h-.5V4.5a1.5 1.5 0 0 0-3 0V11H13z"></path></svg></button>
+                <select id="brush-style" hidden aria-hidden="true" tabindex="-1">
+                  <option value="calligraphy">Calligraphy</option>
+                  <option value="monoline">Monoline pen</option>
+                  <option value="marker">Marker</option>
+                  <option value="pencil">Pencil</option>
+                </select>
+                <span class="tool-separator" aria-hidden="true"></span>
+                <label class="tool-size" for="brush-size" title="Brush size ( [ smaller · ] larger )">
+                  <span class="tool-size-dot" id="brush-size-dot" aria-hidden="true"></span>
+                  <input id="brush-size" type="range" min="1" max="24" step="1" value="6" aria-label="Brush size">
+                  <output id="brush-size-value">6 px</output>
+                </label>
+                <label class="tool-color" for="brush-color" title="Ink colour">
+                  <input id="brush-color" type="color" value="#141414" aria-label="Ink colour">
+                </label>
+                <span class="tool-separator" aria-hidden="true"></span>
+                <button type="button" class="tool-button" id="draw-undo" aria-label="Undo stroke (Ctrl+Z)" title="Undo stroke (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A7.96 7.96 0 0 1 12.5 10.5c3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"></path></svg></button>
+                <button type="button" class="tool-button" id="draw-redo" aria-label="Redo stroke (Ctrl+Shift+Z)" title="Redo stroke (Ctrl+Shift+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4 10.6C16.55 9 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22l2.36.78A8 8 0 0 1 11.5 10.5c1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"></path></svg></button>
+                <span class="tool-separator" aria-hidden="true"></span>
+                <button type="button" class="tool-done" id="draw-done" title="Finish drawing (Esc)">Done</button>
+              </div>
+              <div class="brush-cursor" id="brush-cursor" aria-hidden="true" hidden></div>
               <div class="zoom-controls" id="zoom-controls" role="group" aria-label="Canvas zoom" hidden>
                 <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out (−)">−</button>
                 <button type="button" id="zoom-reset" aria-label="Reset zoom" title="Reset zoom (0)">100%</button>
                 <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)">+</button>
-                <span class="zoom-hint">Scroll to zoom · hold Space or middle-drag to pan</span>
+                <span class="zoom-hint">Scroll or pinch to zoom · two-finger drag, Space+drag or H to pan</span>
               </div>
               <div class="stage-loading" id="stage-loading" role="status" aria-live="polite" hidden>
                 <span class="spinner" aria-hidden="true"></span>
@@ -373,22 +409,6 @@
                 <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.42l-2.33-2.33a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.83-1.83z"></path>
               </svg>
             </button>
-            <label class="compact-control style-control" for="brush-style">
-              <span>Brush style</span>
-              <select id="brush-style">
-                <option value="calligraphy">Calligraphy</option>
-                <option value="monoline">Monoline pen</option>
-                <option value="marker">Marker</option>
-                <option value="pencil">Pencil</option>
-              </select>
-            </label>
-            <label class="compact-control" for="brush-size">
-              <span>Brush size <output id="brush-size-value">6 px</output></span>
-              <input id="brush-size" type="range" min="1" max="24" step="1" value="6">
-            </label>
-            <label class="color-control" for="brush-color">Ink
-              <input id="brush-color" type="color" value="#141414">
-            </label>
             <span class="tooltip-anchor" id="undo-anchor" data-tooltip="Nothing to undo" data-tooltip-position="end" data-tooltip-side="below">
               <button
                 class="button button-secondary icon-button"
