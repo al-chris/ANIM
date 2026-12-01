@@ -784,11 +784,14 @@ function distanceBetween(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function chaikin(points, iterations = 2) {
+function chaikin(points, iterations = 2, closed = true) {
   let result = points.slice();
   for (let iteration = 0; iteration < iterations; iteration++) {
-    const next = [];
-    for (let i = 0; i < result.length; i++) {
+    if (result.length < 3) break;
+    // Open strokes keep their exact endpoints so they can be spliced onto a boundary
+    const next = closed ? [] : [result[0]];
+    const count = closed ? result.length : result.length - 1;
+    for (let i = 0; i < count; i++) {
       const current = result[i];
       const following = result[(i + 1) % result.length];
       next.push(
@@ -796,12 +799,132 @@ function chaikin(points, iterations = 2) {
         { x: current.x * 0.25 + following.x * 0.75, y: current.y * 0.25 + following.y * 0.75 }
       );
     }
+    if (!closed) next.push(result[result.length - 1]);
     result = next;
   }
   return result;
 }
 
-function splinePoints(points, samplesPerSegment = 8) {
+// Boundary editing tolerances, in screen pixels (converted to image pixels at use)
+const BOUNDARY_SAMPLES = 8;
+const BOUNDARY_TOLERANCE_PX = 3;
+const BOUNDARY_SNAP_PX = 24;
+
+function distanceToSegment(point, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return distanceBetween(point, a);
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared));
+  return Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy));
+}
+
+// Ramer–Douglas–Peucker: keep only the points needed to stay within `tolerance`
+function simplifyOpen(points, tolerance) {
+  if (points.length < 3) return points.slice();
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [first, last] = stack.pop();
+    let maxDistance = 0;
+    let index = -1;
+    for (let i = first + 1; i < last; i++) {
+      const distance = distanceToSegment(points[i], points[first], points[last]);
+      if (distance > maxDistance) { maxDistance = distance; index = i; }
+    }
+    if (index >= 0 && maxDistance > tolerance) {
+      keep[index] = 1;
+      stack.push([first, index], [index, last]);
+    }
+  }
+  return points.filter((_, index) => keep[index]);
+}
+
+function simplifyClosed(points, tolerance) {
+  if (points.length < 4) return points.slice();
+  // Split the ring at the point farthest from the start, then simplify each half
+  let far = 0;
+  let farDistance = -1;
+  points.forEach((point, index) => {
+    const distance = distanceBetween(point, points[0]);
+    if (distance > farDistance) { farDistance = distance; far = index; }
+  });
+  const first = simplifyOpen(points.slice(0, far + 1), tolerance);
+  const second = simplifyOpen([...points.slice(far), points[0]], tolerance);
+  const result = [...first, ...second.slice(1, -1)];
+  return result.length >= 3 ? result : points.slice();
+}
+
+function boundaryScreenScale() {
+  const bounds = elements.boundaryCanvas.getBoundingClientRect();
+  return roiImageGeometry(bounds.width, bounds.height)?.scale || 1;
+}
+
+function polylineLength(points) {
+  let length = 0;
+  for (let i = 1; i < points.length; i++) length += distanceBetween(points[i - 1], points[i]);
+  return length;
+}
+
+function nearestSample(samples, point) {
+  let index = -1;
+  let distance = Infinity;
+  samples.forEach((sample, sampleIndex) => {
+    const candidate = distanceBetween(point, sample);
+    if (candidate < distance) { distance = candidate; index = sampleIndex; }
+  });
+  return { index, distance };
+}
+
+// A freehand stroke that starts and ends on the existing boundary replaces the
+// shorter stretch of boundary between those two spots. Returns new anchors, or
+// null when the stroke should start a fresh boundary instead.
+function redrawBoundarySection(stroke, scale) {
+  const anchors = state.boundaryPoints;
+  const dense = splinePoints(anchors, BOUNDARY_SAMPLES);
+  const count = dense.length;
+  const snap = BOUNDARY_SNAP_PX / scale;
+  const startPoint = stroke[0];
+  const endPoint = stroke[stroke.length - 1];
+  // Start and end together = a closed lasso loop, i.e. a new selection
+  if (distanceBetween(startPoint, endPoint) < snap) return null;
+  const start = nearestSample(dense, startPoint);
+  const end = nearestSample(dense, endPoint);
+  if (start.distance > snap || end.distance > snap || start.index === end.index) return null;
+
+  const forwardLength = (from, to) => {
+    let length = 0;
+    for (let i = from; i !== to; i = (i + 1) % count) length += distanceBetween(dense[i], dense[(i + 1) % count]);
+    return length;
+  };
+  const forward = forwardLength(start.index, end.index);
+  const backward = forwardLength(end.index, start.index);
+  const replaceForward = forward <= backward;
+
+  // Keep the anchors on the untouched arc, in boundary order
+  const keepFrom = replaceForward ? end.index : start.index;
+  const keepTo = replaceForward ? start.index : end.index;
+  const span = (keepTo - keepFrom + count) % count;
+  const tolerance = BOUNDARY_TOLERANCE_PX / scale;
+  const kept = anchors
+    .map((point, index) => ({ point, offset: (index * BOUNDARY_SAMPLES - keepFrom + count) % count }))
+    .filter(({ point, offset }) => offset > 0 && offset < span
+      && distanceBetween(point, dense[keepFrom]) > tolerance * 3
+      && distanceBetween(point, dense[keepTo]) > tolerance * 3)
+    .sort((a, b) => a.offset - b.offset)
+    .map(({ point }) => point);
+
+  const snapped = stroke.slice();
+  snapped[0] = dense[start.index];
+  snapped[snapped.length - 1] = dense[end.index];
+  const section = simplifyOpen(chaikin(snapped, 1, false), tolerance);
+  const result = replaceForward ? [...section, ...kept] : [...kept, ...section.reverse()];
+  return result.length >= 3 ? result : null;
+}
+
+function splinePoints(points, samplesPerSegment = BOUNDARY_SAMPLES) {
   if (points.length < 3) return points.slice();
   const result = [];
   for (let i = 0; i < points.length; i++) {
@@ -823,11 +946,9 @@ function splinePoints(points, samplesPerSegment = 8) {
 }
 
 function boundaryPathPoints() {
-  if (state.currentBoundaryStroke?.length >= 2) return chaikin(state.currentBoundaryStroke, 1);
+  // Both modes store sparse anchors and render the same spline through them
   if (state.boundaryPoints.length < 3) return state.boundaryPoints;
-  return elements.boundaryMode.value === 'points'
-    ? splinePoints(state.boundaryPoints)
-    : state.boundaryPoints;
+  return splinePoints(state.boundaryPoints);
 }
 
 function syncBoundaryText() {
@@ -840,7 +961,7 @@ function syncBoundaryText() {
   settingsAdjusted({ preview: state.sourceView === 'lines' });
 }
 
-function drawBoundaryPath(context, geometry, points) {
+function drawBoundaryPath(context, geometry, points, closed = state.boundaryClosed, color = '#c2f36b') {
   if (points.length < 2) return;
   context.beginPath();
   points.forEach((point, index) => {
@@ -848,11 +969,11 @@ function drawBoundaryPath(context, geometry, points) {
     const y = geometry.offsetY + point.y * geometry.scale;
     if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
   });
-  if (points.length >= 3 && state.boundaryClosed) context.closePath();
+  if (points.length >= 3 && closed) context.closePath();
   context.fillStyle = 'rgba(194, 243, 107, 0.16)';
-  context.strokeStyle = '#c2f36b';
+  context.strokeStyle = color;
   context.lineWidth = 2;
-  if (state.boundaryClosed) context.fill();
+  if (closed) context.fill();
   context.stroke();
 }
 
@@ -871,6 +992,10 @@ function refreshBoundaryCanvas() {
   if (!geometry) return;
   const points = boundaryPathPoints();
   drawBoundaryPath(context, geometry, points);
+  // Draw the in-progress stroke on top, open, so the existing boundary stays visible for redraws
+  if (state.currentBoundaryStroke?.length >= 2) {
+    drawBoundaryPath(context, geometry, chaikin(state.currentBoundaryStroke, 1, false), false, '#ffffff');
+  }
   if (elements.boundaryMode.value === 'points') {
     state.boundaryPoints.forEach((point, index) => {
       const x = geometry.offsetX + point.x * geometry.scale;
@@ -929,8 +1054,13 @@ function continueBoundaryEdit(event) {
   const point = boundaryPointFromPointer(event, true);
   if (!point) return;
   event.preventDefault();
-  if (state.currentBoundaryStroke) state.currentBoundaryStroke.push(point);
-  else state.boundaryPoints[state.boundaryDragIndex] = point;
+  if (state.currentBoundaryStroke) {
+    // The committed boundary doesn't change until the stroke is lifted
+    state.currentBoundaryStroke.push(point);
+    refreshBoundaryCanvas();
+    return;
+  }
+  state.boundaryPoints[state.boundaryDragIndex] = point;
   syncBoundaryText();
   refreshBoundaryCanvas();
 }
@@ -938,8 +1068,15 @@ function continueBoundaryEdit(event) {
 function finishBoundaryEdit(event) {
   if (state.currentBoundaryStroke) {
     if (event && elements.boundaryCanvas.hasPointerCapture(event.pointerId)) elements.boundaryCanvas.releasePointerCapture(event.pointerId);
-    if (state.currentBoundaryStroke.length >= 3) {
-      state.boundaryPoints = chaikin(state.currentBoundaryStroke, 2);
+    const stroke = state.currentBoundaryStroke;
+    const scale = boundaryScreenScale();
+    const hasBoundary = state.boundaryClosed && state.boundaryPoints.length >= 3;
+    // Ignore tiny accidental drags so they can't wipe an existing boundary
+    const longEnough = polylineLength(stroke) >= BOUNDARY_SNAP_PX / scale;
+    if (stroke.length >= 3 && (longEnough || !hasBoundary)) {
+      const redrawn = hasBoundary ? redrawBoundarySection(stroke, scale) : null;
+      state.boundaryPoints = redrawn
+        || simplifyClosed(chaikin(stroke, 1, false), BOUNDARY_TOLERANCE_PX / scale);
       state.boundaryClosed = true;
     }
     state.currentBoundaryStroke = null;
@@ -2756,7 +2893,7 @@ elements.boundaryMode.addEventListener('change', () => {
   if (state.boundaryPoints.length >= 3) state.boundaryClosed = true;
   elements.boundaryHelp.textContent = elements.boundaryMode.value === 'points'
     ? 'Click to place points, drag handles to refine them, and click the first point to close the spline. Outside is removed.'
-    : 'Draw around the subject on the source image. The stroke is smoothed automatically and closed when you lift the pointer.';
+    : 'Draw around the subject on the source image; it closes when you lift the pointer. To fix part of the edge, draw a stroke that starts and ends on the boundary and it replaces that section.';
   syncBoundaryText();
   refreshBoundaryCanvas();
 });
