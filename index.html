@@ -495,6 +495,14 @@
                   <option value="fourier-3d-orbit" data-blurb="A 3D thread that only lines up into the artwork as the camera spirals into place.">3D thread · orbit</option>
                   <option value="fourier-3d-wander" data-blurb="A 3D thread seen from a drifting camera that settles on the one true view.">3D thread · wander</option>
                 </optgroup>
+                <optgroup label="Ninja duel" data-variant-label="Mode">
+                  <option value="ninja-duel" data-blurb="Two chibi ninjas clash across the paper, leaving battle scars that reveal the artwork from above.">Chibi duel · 1v1</option>
+                  <option value="ninja-clones" data-blurb="Shadow clones join a frenetic arena blitz before the dust clears for a top-down reveal.">Shadow clones · blitz</option>
+                </optgroup>
+                <optgroup label="Earthbender" data-variant-label="Form">
+                  <option value="earth-kata" data-blurb="An epic ~80s kata on a vast open-air plateau: a lone earthbender stomps your lines out of the ground, then sprints, slides and vaults through the growing stone maze, raising each part, before a long crane up to the reveal.">Stone maze · kata</option>
+                  <option value="earth-avalanche" data-blurb="Runs, rolls, cartwheels and pillar launches through the stone maze, boulder punches and spike waves, a slow-motion finale flight and super-stomp, then a spiralling bird&apos;s-eye reveal.">Avalanche · acrobatic</option>
+                </optgroup>
               </select>
             </div>
             <button
@@ -588,6 +596,54 @@
                 <span>Vignette</span>
               </label>
               <button type="button" class="chip" id="fourier-reset">Reset</button>
+            </div>
+          </fieldset>
+          <fieldset class="style-settings" id="ninja-settings" hidden>
+            <legend>Ninja duel settings</legend>
+            <label class="compact-control" for="ninja-density">
+              <span>Combo beats <output id="ninja-density-value">1.0×</output></span>
+              <input id="ninja-density" type="range" min="0.5" max="1.6" step="0.1" value="1.0">
+            </label>
+            <label class="compact-control" for="ninja-drama">
+              <span>Camera drama <output id="ninja-drama-value">0.75</output></span>
+              <input id="ninja-drama" type="range" min="0" max="1" step="0.05" value="0.75">
+            </label>
+            <div class="style-settings-toggles">
+              <label class="check-control" for="ninja-impact">
+                <input id="ninja-impact" type="checkbox" checked>
+                <span>Impact frames</span>
+              </label>
+              <label class="check-control" for="ninja-smoke">
+                <input id="ninja-smoke" type="checkbox" checked>
+                <span>Smoke cover</span>
+              </label>
+              <button type="button" class="chip" id="ninja-reset">Reset</button>
+            </div>
+          </fieldset>
+          <fieldset class="style-settings" id="earth-settings" hidden>
+            <legend>Earthbender settings</legend>
+            <label class="compact-control" for="earth-density">
+              <span>Bending forms <output id="earth-density-value">1.0×</output></span>
+              <input id="earth-density" type="range" min="0.5" max="1.6" step="0.1" value="1.0">
+            </label>
+            <label class="compact-control" for="earth-height">
+              <span>Wall height <output id="earth-height-value">1.0×</output></span>
+              <input id="earth-height" type="range" min="0.4" max="1.8" step="0.1" value="1.0">
+            </label>
+            <label class="compact-control" for="earth-drama">
+              <span>Camera drama <output id="earth-drama-value">0.75</output></span>
+              <input id="earth-drama" type="range" min="0" max="1" step="0.05" value="0.75">
+            </label>
+            <div class="style-settings-toggles">
+              <label class="check-control" for="earth-impact">
+                <input id="earth-impact" type="checkbox" checked>
+                <span>Impact frames</span>
+              </label>
+              <label class="check-control" for="earth-debris">
+                <input id="earth-debris" type="checkbox" checked>
+                <span>Rubble &amp; dust</span>
+              </label>
+              <button type="button" class="chip" id="earth-reset">Reset</button>
             </div>
           </fieldset>
         </div>

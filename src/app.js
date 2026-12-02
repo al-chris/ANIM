@@ -14,6 +14,20 @@ import {
   isFourierStyle,
   setFourierOptions
 } from './animator/fourier-reveal.js';
+import {
+  createNinjaReveal,
+  isNinjaStyle,
+  NINJA_DEFAULTS,
+  NINJA_NATURAL_DURATION,
+  setNinjaOptions
+} from './animator/ninja-battle.js';
+import {
+  createEarthReveal,
+  isEarthStyle,
+  EARTH_DEFAULTS,
+  EARTH_NATURAL_DURATION,
+  setEarthOptions
+} from './animator/earth-bending.js';
 import { HistoryManager } from './core/history.js';
 import { applyErase, findTouchedPaths } from './core/eraser.js';
 
@@ -156,6 +170,24 @@ const elements = {
   fourierTrail: document.getElementById('fourier-trail'),
   fourierVignette: document.getElementById('fourier-vignette'),
   fourierReset: document.getElementById('fourier-reset'),
+  ninjaSettings: document.getElementById('ninja-settings'),
+  ninjaDensity: document.getElementById('ninja-density'),
+  ninjaDensityValue: document.getElementById('ninja-density-value'),
+  ninjaDrama: document.getElementById('ninja-drama'),
+  ninjaDramaValue: document.getElementById('ninja-drama-value'),
+  ninjaImpact: document.getElementById('ninja-impact'),
+  ninjaSmoke: document.getElementById('ninja-smoke'),
+  ninjaReset: document.getElementById('ninja-reset'),
+  earthSettings: document.getElementById('earth-settings'),
+  earthDensity: document.getElementById('earth-density'),
+  earthDensityValue: document.getElementById('earth-density-value'),
+  earthHeight: document.getElementById('earth-height'),
+  earthHeightValue: document.getElementById('earth-height-value'),
+  earthDrama: document.getElementById('earth-drama'),
+  earthDramaValue: document.getElementById('earth-drama-value'),
+  earthImpact: document.getElementById('earth-impact'),
+  earthDebris: document.getElementById('earth-debris'),
+  earthReset: document.getElementById('earth-reset'),
   toast: document.getElementById('toast'),
   sourceViewToggle: document.getElementById('source-view-toggle'),
   viewPhoto: document.getElementById('view-photo'),
@@ -435,6 +467,8 @@ function updateButtons() {
   for (const button of elements.eraserModeButtons) button.disabled = drawingLocked;
   elements.autoGenerate.disabled = state.busy;
   for (const control of elements.fourierSettings.querySelectorAll('input, button')) control.disabled = state.busy;
+  for (const control of elements.ninjaSettings.querySelectorAll('input, button')) control.disabled = state.busy;
+  for (const control of elements.earthSettings.querySelectorAll('input, button')) control.disabled = state.busy;
   elements.sourceViewToggle.hidden = !state.image || !state.cv;
   elements.playAnimation.disabled = !hasArtwork || state.busy;
   elements.recordWebM.disabled = !hasArtwork || state.busy;
@@ -2719,12 +2753,30 @@ function prepareReveal() {
   return root;
 }
 
-/** Canvas-rendered styles (ink reveals and Fourier epicycles) share one playback and recording path. */
+/** Canvas-rendered styles (ink reveals, Fourier epicycles, Ninja duel, Earthbender) share one playback and recording path. */
 function isCanvasStyle(style) {
-  return isInkStyle(style) || isFourierStyle(style);
+  return isInkStyle(style) || isFourierStyle(style) || isNinjaStyle(style) || isEarthStyle(style);
 }
 
 async function createCanvasReveal(style) {
+  if (isEarthStyle(style)) {
+    setStageLoading('Earthbender: preparing…', { progress: 0 });
+    await nextPaint();
+    return createEarthReveal(state.svg, style, {
+      onProgress: (label, fraction) => {
+        if (!state.recordAbort) setStageLoading(`Earthbender: ${label}`, { progress: fraction });
+      }
+    });
+  }
+  if (isNinjaStyle(style)) {
+    setStageLoading('Ninja duel: preparing…', { progress: 0 });
+    await nextPaint();
+    return createNinjaReveal(state.svg, style, {
+      onProgress: (label, fraction) => {
+        if (!state.recordAbort) setStageLoading(`Ninja duel: ${label}`, { progress: fraction });
+      }
+    });
+  }
   if (!isFourierStyle(style)) return createInkReveal(state.svg, style);
   setStageLoading('Fourier: preparing…', { progress: 0 });
   await nextPaint();
@@ -2936,7 +2988,11 @@ const SVG_STYLE_DURATIONS = { 'pen-sketch': 8, sequential: 12, printer: 6, diago
 function naturalDuration(style) {
   const seconds = isFourierStyle(style)
     ? FOURIER_NATURAL_DURATION
-    : inkNaturalDuration(style) ?? SVG_STYLE_DURATIONS[style] ?? 6;
+    : isNinjaStyle(style)
+      ? NINJA_NATURAL_DURATION
+      : isEarthStyle(style)
+        ? EARTH_NATURAL_DURATION
+        : inkNaturalDuration(style) ?? SVG_STYLE_DURATIONS[style] ?? 6;
   return Math.round(seconds);
 }
 
@@ -2992,6 +3048,8 @@ function syncStylePicker() {
   lastVariantByFamily.set(group.label, option.value);
   elements.fourierSettings.hidden = !isFourierStyle(option.value);
   elements.fourierDepthControl.hidden = !option.value.startsWith('fourier-3d');
+  elements.ninjaSettings.hidden = !isNinjaStyle(option.value);
+  elements.earthSettings.hidden = !isEarthStyle(option.value);
 }
 
 function selectStyle(value) {
@@ -3021,6 +3079,53 @@ function resetFourierControls() {
   elements.fourierTrail.checked = FOURIER_DEFAULTS.fadeTrail;
   elements.fourierVignette.checked = FOURIER_DEFAULTS.vignette;
   readFourierControls();
+  scheduleSaveSettings();
+}
+
+// ---- Ninja duel settings -------------------------------------------------------
+function readNinjaControls() {
+  elements.ninjaDensityValue.value = `${Number(elements.ninjaDensity.value).toFixed(1)}×`;
+  elements.ninjaDramaValue.value = Number(elements.ninjaDrama.value).toFixed(2);
+  setNinjaOptions({
+    comboDensity: Number(elements.ninjaDensity.value),
+    cameraDrama: Number(elements.ninjaDrama.value),
+    impactFrames: elements.ninjaImpact.checked,
+    smokeCover: elements.ninjaSmoke.checked
+  });
+  timelineChanged();
+}
+
+function resetNinjaControls() {
+  elements.ninjaDensity.value = String(NINJA_DEFAULTS.comboDensity);
+  elements.ninjaDrama.value = String(NINJA_DEFAULTS.cameraDrama);
+  elements.ninjaImpact.checked = NINJA_DEFAULTS.impactFrames;
+  elements.ninjaSmoke.checked = NINJA_DEFAULTS.smokeCover;
+  readNinjaControls();
+  scheduleSaveSettings();
+}
+
+// ---- Earthbender settings -------------------------------------------------------
+function readEarthControls() {
+  elements.earthDensityValue.value = `${Number(elements.earthDensity.value).toFixed(1)}×`;
+  elements.earthHeightValue.value = `${Number(elements.earthHeight.value).toFixed(1)}×`;
+  elements.earthDramaValue.value = Number(elements.earthDrama.value).toFixed(2);
+  setEarthOptions({
+    beatDensity: Number(elements.earthDensity.value),
+    wallHeight: Number(elements.earthHeight.value),
+    cameraDrama: Number(elements.earthDrama.value),
+    impactFrames: elements.earthImpact.checked,
+    debris: elements.earthDebris.checked
+  });
+  timelineChanged();
+}
+
+function resetEarthControls() {
+  elements.earthDensity.value = String(EARTH_DEFAULTS.beatDensity);
+  elements.earthHeight.value = String(EARTH_DEFAULTS.wallHeight);
+  elements.earthDrama.value = String(EARTH_DEFAULTS.cameraDrama);
+  elements.earthImpact.checked = EARTH_DEFAULTS.impactFrames;
+  elements.earthDebris.checked = EARTH_DEFAULTS.debris;
+  readEarthControls();
   scheduleSaveSettings();
 }
 
@@ -3182,7 +3287,8 @@ const PERSISTED_CONTROLS = [
   'sigma', 'epsilon', 'min-area', 'boundary-mode', 'background', 'live-preview', 'auto-generate',
   'enhance-faces', 'emphasize-rois', 'paper-backdrop', 'brush-style', 'brush-size', 'brush-color', 'eraser-size', 'eraser-mode', 'animation-style',
   'animation-duration', 'animation-hold', 'playback-loop', 'fourier-circles', 'fourier-depth',
-  'fourier-follow', 'fourier-trail', 'fourier-vignette', 'reference-opacity'
+  'fourier-follow', 'fourier-trail', 'fourier-vignette', 'ninja-density', 'ninja-drama', 'ninja-impact', 'ninja-smoke',
+  'earth-density', 'earth-height', 'earth-drama', 'earth-impact', 'earth-debris', 'reference-opacity'
 ];
 let saveSettingsTimer = null;
 
@@ -3826,6 +3932,20 @@ for (const control of [elements.fourierFollow, elements.fourierTrail, elements.f
   control.addEventListener('change', readFourierControls);
 }
 elements.fourierReset.addEventListener('click', resetFourierControls);
+for (const control of [elements.ninjaDensity, elements.ninjaDrama]) {
+  control.addEventListener('input', readNinjaControls);
+}
+for (const control of [elements.ninjaImpact, elements.ninjaSmoke]) {
+  control.addEventListener('change', readNinjaControls);
+}
+elements.ninjaReset.addEventListener('click', resetNinjaControls);
+for (const control of [elements.earthDensity, elements.earthHeight, elements.earthDrama]) {
+  control.addEventListener('input', readEarthControls);
+}
+for (const control of [elements.earthImpact, elements.earthDebris]) {
+  control.addEventListener('change', readEarthControls);
+}
+elements.earthReset.addEventListener('click', resetEarthControls);
 elements.viewPhoto.addEventListener('click', () => setSourceView('photo'));
 elements.viewLines.addEventListener('click', () => setSourceView('lines'));
 elements.livePreview.addEventListener('change', () => {
@@ -3852,6 +3972,8 @@ buildStylePicker();
 loadSettings();
 syncStylePicker();
 readFourierControls();
+readNinjaControls();
+readEarthControls();
 if (!durationAuto()) setDuration(elements.animationDuration.value);
 updateButtons();
 window.addEventListener('resize', () => {

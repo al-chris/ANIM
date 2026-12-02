@@ -11,6 +11,7 @@
   "dependencies": {
     "@mediapipe/face_detection": "0.4.1646425229",
     "@techstark/opencv-js": "5.0.0-release.1",
+    "three": "^0.170.0",
     "vtracer-wasm": "0.1.0"
   },
   "keywords": [
